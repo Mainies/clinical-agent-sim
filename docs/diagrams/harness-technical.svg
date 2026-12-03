@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2240" height="1990" viewBox="0 0 2240 1990" role="img" aria-labelledby="title desc">
+<title id="title">Clinical EHR harness: implemented architecture</title>
+<desc id="desc">One human question enters a bounded LangGraph model-tool loop. Read-only MCP tools retrieve evidence from one FHIR backend. Model policy, harness state, human browsing, voice and audit are separated. Amber annotations identify engineering decisions.</desc>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse"><path d="M0,0 L9,4.5 L0,9" fill="context-stroke"/></marker></defs>
+<rect width="100%" height="100%" fill="#f7f9fc"/>
+<style>text{font-family:Arial,Helvetica,sans-serif;fill:#203349}.title{font-size:33px;font-weight:700}.subtitle{font-size:19px;fill:#61738a}.box-title{font-size:22px;font-weight:700}.body{font-size:19px}.tag{font-size:15px;font-weight:700;letter-spacing:.7px}.edge-label{font-size:16px;paint-order:stroke;stroke:#f7f9fc;stroke-width:7px;stroke-linejoin:round}.arrow{fill:none;stroke-width:2.4;marker-end:url(#arrow)}</style>
+<text x="60" y="60" class="title">Clinical EHR harness — implemented architecture</text>
+<text x="60" y="96" class="subtitle">Code review · 4 December 2026   |   Default compact profile   |   One question per session</text>
+<rect x="600" y="740" width="1040" height="790" rx="16" fill="#f0f6fd" stroke="#5387b3" stroke-width="2.5"/>
+<text x="622" y="774" class="tag" style="fill:#426f96">LANGGRAPH HARNESS  ·  finite-state controller</text>
+<rect x="60" y="150" width="480" height="230" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="82" y="179" class="tag" style="fill:#7f9ebd">HUMAN TOUCH POINT</text>
+<text x="82" y="211" class="box-title">Clinician + EMR browser</text>
+<text x="82" y="246" class="body">Select chart → browse → ask → review</text>
+<text x="82" y="273" class="body">One question and one final answer</text>
+<text x="82" y="300" class="body">147 charts; shared clinical sections</text>
+<text x="82" y="327" class="body">No human approval between tool calls</text>
+<rect x="600" y="150" width="480" height="230" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="622" y="179" class="tag" style="fill:#7f9ebd">CONTROLLER / SESSION BOUNDARY</text>
+<text x="622" y="211" class="box-title">ConsultationEngine.run()</text>
+<text x="622" y="246" class="body">Browser worker or headless CLI</text>
+<text x="622" y="273" class="body">Pin bundle, hash, config and question</text>
+<text x="622" y="300" class="body">Inject policy, provider and MCP session</text>
+<text x="622" y="327" class="body">One active run per Workspace</text>
+<rect x="1160" y="150" width="480" height="230" rx="12" fill="#f0eafa" stroke="#a68bc4" stroke-width="1.6"/>
+<text x="1182" y="179" class="tag" style="fill:#a68bc4">D5 · AGENT POLICY · REACT-STYLE</text>
+<text x="1182" y="211" class="box-title">SerialPolicy.decide()</text>
+<text x="1182" y="246" class="body">Choose next tool / finish / answer</text>
+<text x="1182" y="273" class="body">Default: gpt-6-luna; effort = none</text>
+<text x="1182" y="300" class="body">Uses delivered evidence, not full chart</text>
+<text x="1182" y="327" class="body">No planner, critic or expert agents</text>
+<rect x="1720" y="150" width="460" height="230" rx="12" fill="#f0f3f7" stroke="#a9b8c8" stroke-width="1.6"/>
+<text x="1742" y="179" class="tag" style="fill:#a9b8c8">STATE OWNERSHIP</text>
+<text x="1742" y="211" class="box-title">ConsultationState</text>
+<text x="1742" y="246" class="body">messages · actions · model_calls</text>
+<text x="1742" y="273" class="body">pending_call · answer · route · stop_reason</text>
+<text x="1742" y="300" class="body">Fresh state for every question</text>
+<text x="1742" y="327" class="body">No checkpointer or resumable run</text>
+<rect x="60" y="450" width="480" height="230" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="82" y="479" class="tag" style="fill:#7f9ebd">SEPARATE READ MODEL</text>
+<text x="82" y="511" class="box-title">Human chart browsing</text>
+<text x="82" y="546" class="body">GET /api/chart → FhirAccess.chart()</text>
+<text x="82" y="573" class="body">Loads complete chart; follows pages</text>
+<text x="82" y="600" class="body">Independent of the eight-action limit</text>
+<text x="82" y="627" class="body">Does not populate agent messages</text>
+<rect x="600" y="450" width="480" height="230" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="622" y="479" class="tag" style="fill:#7f9ebd">D1 · CONTEXT ASSEMBLY</text>
+<text x="622" y="511" class="box-title">Initial candidate context</text>
+<text x="622" y="546" class="body">System prompt + clinician question</text>
+<text x="622" y="573" class="body">Patient reference + snapshot scope</text>
+<text x="622" y="600" class="body">API guide + tool schemas + allowance</text>
+<text x="622" y="627" class="body">Optional counts and instruction skills</text>
+<rect x="1160" y="450" width="480" height="230" rx="12" fill="#f0eafa" stroke="#a68bc4" stroke-width="1.6"/>
+<text x="1182" y="479" class="tag" style="fill:#a68bc4">MODEL PROVIDER ADAPTER</text>
+<text x="1182" y="511" class="box-title">ChatModel.prepare / complete</text>
+<text x="1182" y="546" class="body">OpenAI Responses; store = false</text>
+<text x="1182" y="573" class="body">Normalize text and function calls</text>
+<text x="1182" y="600" class="body">Check provider status + model identity</text>
+<text x="1182" y="627" class="body">Key stays in host request headers</text>
+<rect x="1720" y="450" width="460" height="230" rx="12" fill="#fff3d9" stroke="#c3a257" stroke-width="1.6"/>
+<text x="1742" y="479" class="tag" style="fill:#c3a257">D3 / D4 · ADJUSTMENT POINT</text>
+<text x="1742" y="511" class="box-title">BudgetController</text>
+<text x="1742" y="546" class="body">8 tool attempts; ≤9 model calls</text>
+<text x="1742" y="573" class="body">512 intermediate / 1,024 final tokens</text>
+<text x="1742" y="600" class="body">32,768 → 65,536 byte-based estimate</text>
+<text x="1742" y="627" class="body">180 s wall allowance; tools ≤20 s</text>
+<rect x="60" y="770" width="480" height="250" rx="12" fill="#fff3d9" stroke="#c3a257" stroke-width="1.6"/>
+<text x="82" y="799" class="tag" style="fill:#c3a257">D2 / D3 · ADJUSTMENT POINTS</text>
+<text x="82" y="831" class="box-title">Context and retrieval</text>
+<text x="82" y="866" class="body">Byte estimate, no history eviction</text>
+<text x="82" y="893" class="body">FHIR + source extensions add volume</text>
+<text x="82" y="920" class="body">Optional type counts off by default</text>
+<text x="82" y="947" class="body">Pages: 1–10 resources; no _sort</text>
+<text x="82" y="974" class="body">Medication search lacks drug-name filter</text>
+<rect x="680" y="830" width="400" height="170" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="702" y="859" class="tag" style="fill:#7f9ebd">POLICY INVOCATION</text>
+<text x="702" y="891" class="box-title">model node</text>
+<text x="702" y="926" class="body">Check time + context fit</text>
+<text x="702" y="953" class="body">512 tokens; one serial tool call</text>
+<text x="702" y="980" class="body">Route: tool / final / done</text>
+<rect x="1160" y="830" width="400" height="170" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="1182" y="859" class="tag" style="fill:#7f9ebd">COUNTED ACTION</text>
+<text x="1182" y="891" class="box-title">chart_tool node</text>
+<text x="1182" y="926" class="body">Increment actions, even if invalid</text>
+<text x="1182" y="953" class="body">Call one MCP tool</text>
+<text x="1182" y="980" class="body">Keep tool-call / result pairing</text>
+<rect x="1160" y="1130" width="400" height="170" rx="12" fill="#fff3d9" stroke="#c3a257" stroke-width="1.6"/>
+<text x="1182" y="1159" class="tag" style="fill:#c3a257">D3 · ALL OR NOTHING</text>
+<text x="1182" y="1191" class="box-title">ObservationRenderer + fit check</text>
+<text x="1182" y="1226" class="body">Compact search or raw FHIR</text>
+<text x="1182" y="1253" class="body">Otherwise withhold whole result</text>
+<text x="1182" y="1280" class="body">Append limitation; go to final</text>
+<rect x="680" y="1330" width="400" height="170" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="702" y="1359" class="tag" style="fill:#7f9ebd">D6 · RESERVED SYNTHESIS</text>
+<text x="702" y="1391" class="box-title">final_answer node</text>
+<text x="702" y="1426" class="body">Same model adapter; tools off</text>
+<text x="702" y="1453" class="body">Allow 1,024 output tokens</text>
+<text x="702" y="1480" class="body">Still check context and time</text>
+<rect x="60" y="1090" width="480" height="230" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="82" y="1119" class="tag" style="fill:#7f9ebd">HOST CONFIGURATION</text>
+<text x="82" y="1151" class="box-title">ToolRegistry + profile</text>
+<text x="82" y="1186" class="body">Versioned schemas and permissions</text>
+<text x="82" y="1213" class="body">Presets bind one scoped operation</text>
+<text x="82" y="1240" class="body">Instruction skills share the same loop</text>
+<text x="82" y="1267" class="body">No KB or clinical subagents enabled</text>
+<rect x="1720" y="800" width="460" height="200" rx="12" fill="#e7f3ef" stroke="#78a79e" stroke-width="1.6"/>
+<text x="1742" y="829" class="tag" style="fill:#78a79e">PROTOCOL ADAPTER · STDIO</text>
+<text x="1742" y="861" class="box-title">ChartTools → MCP server</text>
+<text x="1742" y="896" class="body">Client: tool name + schema checks</text>
+<text x="1742" y="923" class="body">Fresh process; own counter + deadline</text>
+<text x="1742" y="950" class="body">search / read / next_page / capabilities</text>
+<text x="1742" y="977" class="body">finish_retrieval is host-local</text>
+<rect x="1720" y="1070" width="460" height="230" rx="12" fill="#e7f3ef" stroke="#78a79e" stroke-width="1.6"/>
+<text x="1742" y="1099" class="tag" style="fill:#78a79e">SCOPED READ-ONLY GATEWAY</text>
+<text x="1742" y="1131" class="box-title">FhirAccess.execute()</text>
+<text x="1742" y="1166" class="body">Explicit patient; allowed types/params</text>
+<text x="1742" y="1193" class="body">Read IDs belong to fixed snapshot</text>
+<text x="1742" y="1220" class="body">Next URL issued in this run only</text>
+<text x="1742" y="1247" class="body">GET only; no includes/chained queries</text>
+<rect x="1720" y="1380" width="460" height="200" rx="12" fill="#e7f3ef" stroke="#78a79e" stroke-width="1.6"/>
+<text x="1742" y="1409" class="tag" style="fill:#78a79e">WORLD STATE · CONNECTOR A</text>
+<text x="1742" y="1441" class="box-title">HAPI FHIR R4 · :8088</text>
+<text x="1742" y="1476" class="body">147 charts / 11,743 source resources</text>
+<text x="1742" y="1503" class="body">One common backend</text>
+<text x="1742" y="1530" class="body">Frozen clinical state; no time advance</text>
+<text x="1742" y="1557" class="body">No orders or treatment execution</text>
+<rect x="1720" y="1660" width="460" height="220" rx="12" fill="#e7f3ef" stroke="#78a79e" stroke-width="1.6"/>
+<text x="1742" y="1689" class="tag" style="fill:#78a79e">OBSERVATION BOUNDARY</text>
+<text x="1742" y="1721" class="box-title">Response integrity gate</text>
+<text x="1742" y="1756" class="body">Check identity, type and source fields</text>
+<text x="1742" y="1783" class="body">Reject foreign/changed/extra content</text>
+<text x="1742" y="1810" class="body">Return FHIR + decoded UTF-8 notes</text>
+<text x="1742" y="1837" class="body">Full HTTP audit remains host-side</text>
+<rect x="60" y="1390" width="480" height="250" rx="12" fill="#f0f3f7" stroke="#a9b8c8" stroke-width="1.6"/>
+<text x="82" y="1419" class="tag" style="fill:#a9b8c8">PORTS AND ADAPTERS</text>
+<text x="82" y="1451" class="box-title">Independent voice adapter</text>
+<text x="82" y="1486" class="body">Microphone → audio-only transcription</text>
+<text x="82" y="1513" class="body">gpt-4o-mini-transcribe; no chart context</text>
+<text x="82" y="1540" class="body">Human reviews draft before Send</text>
+<text x="82" y="1567" class="body">No automatic consultation on recording</text>
+<text x="82" y="1594" class="body">Read aloud uses a local browser voice</text>
+<rect x="600" y="1660" width="480" height="220" rx="12" fill="#e9f2fc" stroke="#7f9ebd" stroke-width="1.6"/>
+<text x="622" y="1689" class="tag" style="fill:#7f9ebd">HUMAN REVIEW</text>
+<text x="622" y="1721" class="box-title">Answer and close</text>
+<text x="622" y="1756" class="body">Direct text answer may end at 512 tokens</text>
+<text x="622" y="1783" class="body">Reserved final call allows 1,024 tokens</text>
+<text x="622" y="1810" class="body">Close MCP; release active-run lock</text>
+<text x="622" y="1837" class="body">New question starts a fresh session</text>
+<rect x="1160" y="1660" width="480" height="220" rx="12" fill="#f0f3f7" stroke="#a9b8c8" stroke-width="1.6"/>
+<text x="1182" y="1689" class="tag" style="fill:#a9b8c8">OBSERVABILITY / EVENT LOG</text>
+<text x="1182" y="1721" class="box-title">RunLog + browser activity</text>
+<text x="1182" y="1756" class="body">Requests, responses, usage and versions</text>
+<text x="1182" y="1783" class="body">Retrieved, prepared and sent evidence</text>
+<text x="1182" y="1810" class="body">Local trace.jsonl and result.json</text>
+<text x="1182" y="1837" class="body">No automatic replay or checkpoint</text>
+<polyline class="arrow" points="540,265 600,265" stroke="#60758a"/>
+<text x="548" y="248" class="edge-label" style="fill:#60758a">Send</text>
+<polyline class="arrow" points="840,380 840,450" stroke="#60758a"/>
+<polyline class="arrow" points="840,680 840,830" stroke="#60758a"/>
+<polyline class="arrow" points="1400,450 1400,380" stroke="#916aae" marker-start="url(#arrow)"/>
+<text x="1416" y="420" class="edge-label" style="fill:#916aae">request / response</text>
+<polyline class="arrow" points="1000,830 1000,715 1280,715 1280,680" stroke="#916aae" marker-start="url(#arrow)"/>
+<text x="1020" y="704" class="edge-label" style="fill:#916aae">call / return</text>
+<polyline class="arrow" points="1080,910 1160,910" stroke="#60758a"/>
+<text x="1094" y="895" class="edge-label" style="fill:#60758a">tool</text>
+<polyline class="arrow" points="1560,910 1720,910" stroke="#60758a"/>
+<text x="1580" y="893" class="edge-label" style="fill:#60758a">MCP tools/call</text>
+<polyline class="arrow" points="1950,1000 1950,1070" stroke="#60758a"/>
+<polyline class="arrow" points="1950,1300 1950,1380" stroke="#60758a"/>
+<text x="1968" y="1345" class="edge-label" style="fill:#60758a">HTTP GET</text>
+<polyline class="arrow" points="1950,1580 1950,1660" stroke="#60758a"/>
+<text x="1968" y="1623" class="edge-label" style="fill:#60758a">response</text>
+<polyline class="arrow" points="1720,1740 1680,1740 1680,1220 1560,1220" stroke="#177e6c"/>
+<text x="1500" y="1605" class="edge-label" style="fill:#177e6c">validated result</text>
+<polyline class="arrow" points="1360,1000 1360,1130" stroke="#60758a"/>
+<text x="1380" y="1068" class="edge-label" style="fill:#60758a">result / tool_error</text>
+<polyline class="arrow" points="1160,1190 1110,1190 1110,1030 880,1030 880,1000" stroke="#177e6c"/>
+<text x="710" y="1058" class="edge-label" style="fill:#177e6c">fits; budget remains</text>
+<polyline class="arrow" points="880,1000 880,1330" stroke="#60758a"/>
+<text x="690" y="1272" class="edge-label" style="fill:#60758a">finish_retrieval({})</text>
+<polyline class="arrow" points="1360,1300 1360,1415 1080,1415" stroke="#60758a"/>
+<text x="1140" y="1400" class="edge-label" style="fill:#60758a">limit / withheld</text>
+<polyline class="arrow" points="880,1500 880,1660" stroke="#60758a"/>
+<text x="898" y="1573" class="edge-label" style="fill:#60758a">synthesized answer</text>
+<polyline class="arrow" points="680,910 570,910 570,1760 600,1760" stroke="#60758a"/>
+<text x="452" y="1705" class="edge-label" style="fill:#60758a">direct text</text>
+<polyline class="arrow" points="1080,1770 1160,1770" stroke="#60758a"/>
+<text x="1101" y="1755" class="edge-label" style="fill:#60758a">log</text>
+<text x="82" y="654" class="tag" style="fill:#427b6e">A → same FHIR backend; separate observations</text>
+<text x="60" y="1740" class="body">D7 · Failure branches: see loop detail</text>
+<text x="60" y="1780" class="body">D8 · Local checks and snapshot allowlists</text>
+<text x="60" y="1810" class="body">No user accounts or RBAC</text>
+<text x="60" y="1850" class="body">MCP is a tool boundary, not an OS sandbox</text>
+<text x="60" y="1932" class="subtitle">Green: evidence feedback   Purple: model boundary   Amber: review points   Arrows crossing are not joins</text>
+</svg>

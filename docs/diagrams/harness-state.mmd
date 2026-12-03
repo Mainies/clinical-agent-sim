@@ -1,0 +1,80 @@
+%% Implemented ownership, reviewed 2026-12-04.
+classDiagram
+    class Workspace {
+        selected_case
+        bundle + bundle_sha256
+        model_config
+        active_run
+        runs
+        start(mode, question, expected_case)
+        access(expected_case)
+    }
+    class ConsultationState {
+        messages
+        actions
+        model_calls
+        stop_reason
+        pending_call
+        answer
+        route
+    }
+    class ConsultationEngine {
+        model_node()
+        tool_node()
+        final_node()
+    }
+    class ChatModel {
+        prepare(payload)
+        complete(payload, timeout)
+    }
+    class ChartTools {
+        discovered_schemas
+        audit_path
+        execute(name, arguments, timeout)
+    }
+    class MCPSession {
+        attempts
+        deadline
+        lock
+        enabled_read_only_tools
+    }
+    class FhirAccess {
+        public_bundle
+        expected_resources
+        patient_ref
+        snapshot_info
+        next_links + page_types
+        seen + audit
+        execute()
+        chart()
+    }
+    class RunLog {
+        local_run_directory
+        emit(kind, data)
+        finish(result)
+    }
+    Workspace --> ConsultationEngine : worker thread; pinned question and chart
+    ConsultationEngine *-- ConsultationState : transient state
+    HeadlessCLI --> ConsultationEngine
+    ConsultationEngine --> Profile
+    Profile --> ToolRegistry
+    Profile --> Skill : optional instructions
+    ConsultationEngine --> AgentPolicy : decide
+    SerialPolicy ..|> AgentPolicy
+    ConsultationEngine --> ModelProvider : metered completion
+    ChatModel ..|> ModelProvider
+    ConsultationEngine --> BudgetController
+    ConsultationEngine --> ObservationRenderer
+    MCPSession --> ToolRegistry
+    FhirAccess ..|> ChartGateway
+    ChartTools ..|> ToolExecutor
+    RunLog ..|> RunRecorder
+    ConsultationEngine --> ChartTools : one tool at a time
+    ChartTools --> MCPSession : fresh stdio process
+    MCPSession *-- FhirAccess : candidate access instance
+    Workspace --> FhirAccess : separate human read instance
+    ConsultationEngine --> RunLog : model and graph events
+    MCPSession --> RunLog : separate host HTTP audit file
+    note for ConsultationState "Delivered observations, not all available chart data. No persistent cross-question memory."
+    note for Workspace "One shared selected chart and active run per app process; not a per-user session manager."
+    note for MCPSession "No model key, private scoring reference, shell or general filesystem tool."

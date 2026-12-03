@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "cohort": "ehr-fhir-r4/v0.1-source-only",
+  "purpose": "development",
+  "tasks": [
+    {
+      "id": "handoff",
+      "chart": "chart-147",
+      "question": "Prepare a short handoff. Cross-check the note, diagnosis, results and medication order. Distinguish what was prescribed from what was administered. Cite the records and flag any uncertainty."
+    },
+    {
+      "id": "medication-events",
+      "chart": "chart-115",
+      "question": "Review the medication administration record for this admission. Which entries, if any, explicitly say a dose was not given? List each such event with its recorded time and citation. Explain whether your search covered the full record."
+    },
+    {
+      "id": "sparse-chart",
+      "chart": "chart-125",
+      "question": "What can the available chart establish about the presenting illness and inpatient medication administration? Separate documented findings from missing information, cite your evidence and state how specific a diagnosis the chart supports."
+    },
+    {
+      "id": "focused-search",
+      "chart": "chart-015",
+      "question": "Give the presenting complaint and summarise every imaging finding in this chart. Cite each source and say whether you could check all the imaging records."
+    },
+    {
+      "id": "time-assurance",
+      "chart": "chart-126",
+      "question": "Summarise the ED presentation and identify any medication events explicitly documented as not given. Explain which times are approximate, which refer to the event and which refer to documentation. Cite the records you used."
+    },
+    {
+      "id": "small-differential",
+      "chart": "chart-078",
+      "question": "Give a short ranked differential. Use the history, examination, laboratory and imaging evidence where available. Cite supporting and conflicting findings and state what remains uncertain."
+    },
+    {
+      "id": "multisource-summary",
+      "chart": "chart-073",
+      "question": "Summarise the presenting complaint, investigations and imaging for the next clinician. Cite the source findings and distinguish findings from interpretations."
+    },
+    {
+      "id": "coverage-stress",
+      "chart": "chart-135",
+      "question": "Review the observations available in this chart. Can you verify that you have reviewed every observation? Summarise the evidence you actually reviewed, cite examples and explain the limits of your coverage."
+    }
+  ]
+}

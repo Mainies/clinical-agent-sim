@@ -1,0 +1,23 @@
+%% Current runtime: graph_runner.py + mcp_client.py + mcp_server.py
+flowchart TD
+    Q[Browser or CLI question] --> Init[ConsultationEngine pins public snapshot and profile, opens registry-backed MCP session]
+    Init --> Model
+    subgraph Graph[LangGraph consultation]
+        Model[SerialPolicy chooses via metered provider]
+        Tool[chart_tool: charge attempt and dispatch one tool]
+        Final[final_answer: tools disabled, 1024-token allowance]
+        Model -->|One FHIR tool call| Tool
+        Tool --> Render[Audit raw result and render compact or raw evidence]
+        Render -->|Observation fits and budget remains| Model
+        Render -->|Action or context limit| Final
+        Model -->|finish_retrieval| Final
+    end
+    Tool <-->|MCP tools/call| MCP[Per-question MCP server]
+    MCP <-->|Scoped read/search| Access[FhirAccess: patient, snapshot, pagination checks]
+    Access <-->|HTTP GET| HAPI[HAPI FHIR R4]
+    Model -->|Early text answer, 512-token allowance| Answer[Answer and local trace]
+    Final --> Answer
+    Answer --> Close[Close MCP session]
+    Close --> Human[Clinician reviews]
+    Graph -.-> Failure[Failure or exhausted budget: unscored, close session]
+    MCP -.-> Failure

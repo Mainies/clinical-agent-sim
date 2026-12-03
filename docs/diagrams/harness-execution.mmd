@@ -1,0 +1,62 @@
+%% Proposed separation and skill contract, not current runtime.
+sequenceDiagram
+    participant UI as Workspace
+    participant H as Episode supervisor
+    participant P as Agent policy
+    participant S as Harness skills
+    participant G as Metered gateways
+    participant W as Model provider / FHIR
+    participant E as Private evaluator
+
+    UI->>H: Start question under frozen profile
+    H->>S: Automatic public-packet preparation
+    S-->>H: Task packet, skill descriptions and provenance
+    H->>P: Run with restricted services
+    Note over H,W: Shared episode budget; no provider secrets or direct server access in policy
+
+    loop Policy chooses next operation while episode is open
+        alt Model request
+            P->>H: Generate with policy context
+            H->>G: Check limits, reserve allowance, dispatch
+            G->>W: Model API request
+            W-->>G: Response and usage
+            G-->>H: Reconcile and log
+            H-->>P: Model result
+        else FHIR action
+            P->>H: Search, read, capabilities or next page
+            H->>G: Charge attempt and enforce scope
+            G->>W: Read-only HTTP request
+            W-->>G: FHIR response
+            G-->>H: Validated snapshot result and HTTP audit
+            H->>S: Automatic declared presentation skill
+            S-->>H: Observation and provenance
+            H-->>P: Delivered observation or explicit withholding status
+        else Optional skill
+            P->>H: Invoke skill with arguments
+            H->>S: Validate activation, inputs and allowed services
+            opt Skill needs model or FHIR operations
+                S->>H: Nested operation with skill actor and parent ID
+                H->>G: Same episode admission and accounting
+                G->>W: Permitted operation
+                W-->>G: Result
+                G-->>H: Usage and audit
+                H-->>S: Result
+            end
+            S-->>H: Skill result and provenance
+            H-->>P: Result or declared skill failure
+        end
+        Note over H,P: Invalid requests, hard limits and infrastructure failures follow profile rules
+    end
+
+    alt Policy ready or exploration allowance exhausted
+        H->>H: Enter finalization; revoke retrieval authority
+        H->>P: Finalize within reserved shared allowance
+        Note over P,G: Any final model call still uses the gateway
+        P-->>H: Submit answer once
+        H->>H: Validate submission and seal trace
+    else Hard termination or failure
+        H->>H: Close episode; stop outstanding work; record reason
+    end
+    H-->>UI: Answer or explicit terminal status
+    H->>E: Sealed outcome and trace
+    Note over E: Private references and evaluator-only skills<br/>Infrastructure failures are unscored<br/>No evaluator feedback to policy during run

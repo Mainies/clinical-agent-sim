@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "model": "",
+  "policy": "serial",
+  "renderer": "compact",
+  "context_strategy": "reserve_final",
+  "chart_index": false,
+  "tools": ["fhir_capabilities", "fhir_search", "fhir_read", "fhir_next_page"],
+  "presets": [],
+  "skills": [],
+  "limits": {
+    "actions": 8, "retrieval_output": 512, "final_output": 1024,
+    "wall_seconds": 180, "context_initial": 32768, "context_max": 65536
+  }
+}

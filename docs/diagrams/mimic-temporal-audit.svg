@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="780" viewBox="0 0 1080 780" role="img" aria-labelledby="title desc">
+<title id="title">MIMIC chart coverage and the risk of early disclosure</title>
+<desc id="desc">The upper panel counts admissions with at least one stored row in the current charts. The lower panel counts raw rows that an event-only filter would reveal prematurely. Numerical tables accompany this figure.</desc>
+<rect width="1080" height="780" fill="white"/>
+<text x="44" y="45" font-family="Helvetica,Arial,sans-serif" font-size="17" fill="#50657a" font-weight="400" text-anchor="start">MIMIC-IV demo    /    43 admissions    /    Hospital admission is hour zero</text>
+<text x="44" y="94" font-family="Helvetica,Arial,sans-serif" font-size="31" fill="#17324a" font-weight="700" text-anchor="start">When does the current chart contain evidence?</text>
+<text x="44" y="128" font-family="Helvetica,Arial,sans-serif" font-size="20" fill="#17324a" font-weight="400" text-anchor="start">Admissions with at least one event and storage time by the cutoff, including linked ED labs.</text>
+<text x="44" y="182" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#17324a" font-weight="400" text-anchor="start">Admission</text>
+<rect x="178" y="165" width="608.00" height="21" rx="2" fill="#e7eef1"/>
+<rect x="178" y="165" width="141.40" height="21" rx="2" fill="#00796f"/>
+<text x="870" y="182" font-family="Helvetica,Arial,sans-serif" font-size="20" fill="#00796f" font-weight="700" text-anchor="end">10 / 43</text>
+<text x="1032" y="182" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#50657a" font-weight="400" text-anchor="end">431 rows</text>
+<text x="44" y="228" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#17324a" font-weight="400" text-anchor="start">+6 hours</text>
+<rect x="178" y="211" width="608.00" height="21" rx="2" fill="#e7eef1"/>
+<rect x="178" y="211" width="494.88" height="21" rx="2" fill="#00796f"/>
+<text x="870" y="228" font-family="Helvetica,Arial,sans-serif" font-size="20" fill="#00796f" font-weight="700" text-anchor="end">35 / 43</text>
+<text x="1032" y="228" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#50657a" font-weight="400" text-anchor="end">2,390 rows</text>
+<text x="44" y="274" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#17324a" font-weight="400" text-anchor="start">+12 hours</text>
+<rect x="178" y="257" width="608.00" height="21" rx="2" fill="#e7eef1"/>
+<rect x="178" y="257" width="551.44" height="21" rx="2" fill="#00796f"/>
+<text x="870" y="274" font-family="Helvetica,Arial,sans-serif" font-size="20" fill="#00796f" font-weight="700" text-anchor="end">39 / 43</text>
+<text x="1032" y="274" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#50657a" font-weight="400" text-anchor="end">4,192 rows</text>
+<text x="44" y="320" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#17324a" font-weight="400" text-anchor="start">+24 hours</text>
+<rect x="178" y="303" width="608.00" height="21" rx="2" fill="#e7eef1"/>
+<rect x="178" y="303" width="608.00" height="21" rx="2" fill="#00796f"/>
+<text x="870" y="320" font-family="Helvetica,Arial,sans-serif" font-size="20" fill="#00796f" font-weight="700" text-anchor="end">43 / 43</text>
+<text x="1032" y="320" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#50657a" font-weight="400" text-anchor="end">7,108 rows</text>
+<text x="44" y="369" font-family="Helvetica,Arial,sans-serif" font-size="17" fill="#50657a" font-weight="400" text-anchor="start">Coverage counts rows with two clocks. It does not measure whether a question is answerable.</text>
+<path d="M44 399 H1034" stroke="#ccd8df"/>
+<text x="44" y="449" font-family="Helvetica,Arial,sans-serif" font-size="30" fill="#17324a" font-weight="700" text-anchor="start">What would an event-only filter reveal too early?</text>
+<text x="44" y="482" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#17324a" font-weight="400" text-anchor="start">Raw post-admission rows with an event by the cutoff and a later storage time. ED context is excluded.</text>
+<text x="44" y="537" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#17324a" font-weight="400" text-anchor="start">+6 hours</text>
+<rect x="178" y="520" width="371.10" height="21" rx="2" fill="#ae4824"/>
+<text x="680" y="537" font-family="Helvetica,Arial,sans-serif" font-size="20" fill="#ae4824" font-weight="700" text-anchor="start">404 rows</text>
+<text x="1032" y="537" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#50657a" font-weight="400" text-anchor="end">across 35 admissions</text>
+<text x="44" y="589" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#17324a" font-weight="400" text-anchor="start">+12 hours</text>
+<rect x="178" y="572" width="445.50" height="21" rx="2" fill="#ae4824"/>
+<text x="680" y="589" font-family="Helvetica,Arial,sans-serif" font-size="20" fill="#ae4824" font-weight="700" text-anchor="start">485 rows</text>
+<text x="1032" y="589" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#50657a" font-weight="400" text-anchor="end">across 35 admissions</text>
+<text x="44" y="641" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#17324a" font-weight="400" text-anchor="start">+24 hours</text>
+<rect x="178" y="624" width="485.00" height="21" rx="2" fill="#ae4824"/>
+<text x="680" y="641" font-family="Helvetica,Arial,sans-serif" font-size="20" fill="#ae4824" font-weight="700" text-anchor="start">528 rows</text>
+<text x="1032" y="641" font-family="Helvetica,Arial,sans-serif" font-size="19" fill="#50657a" font-weight="400" text-anchor="end">across 38 admissions</text>
+<text x="44" y="708" font-family="Helvetica,Arial,sans-serif" font-size="18" fill="#17324a" font-weight="400" text-anchor="start">The published 24-hour charts already exclude those late rows. Earlier cutoffs need a new visibility check.</text>
+<text x="44" y="741" font-family="Helvetica,Arial,sans-serif" font-size="17" fill="#50657a" font-weight="400" text-anchor="start">Storage time is a source-specific proxy. Historical screen visibility and interim versions are unknown.</text>
+</svg>

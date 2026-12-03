@@ -1,0 +1,60 @@
+%% Current implementation. Generic policy/skills architecture remains separate.
+classDiagram
+    class Workspace {
+        selected_case
+        public_bundle
+        active_run
+        start()
+    }
+    class ConsultationState {
+        messages
+        actions
+        model_calls
+        context
+        pending_call
+        answer
+        route
+    }
+    class LangGraph {
+        model()
+        chart_tool()
+        final_answer()
+    }
+    class ChatModel {
+        prepare()
+        complete()
+    }
+    class ChartTools {
+        MCP_client
+        discovered_schemas
+        execute()
+    }
+    class MCPServer {
+        per_question_process
+        action_allowance
+        deadline
+    }
+    class FhirAccess {
+        expected_public_resources
+        patient_ref
+        next_links
+        audit
+        execute()
+    }
+    class RunLog {
+        local_trace
+        result
+        emit()
+    }
+    Workspace --> LangGraph : worker thread
+    LangGraph --> ConsultationState : updates
+    LangGraph --> ChatModel : model requests
+    LangGraph --> ChartTools : serial tool calls
+    ChartTools --> MCPServer : stdio protocol
+    MCPServer --> FhirAccess : one pinned chart
+    FhirAccess --> HAPI : HTTP GET
+    LangGraph --> RunLog : requests and delivered observations
+    MCPServer --> RunLog : host-only HTTP audit
+    note for ConsultationState "Delivered evidence only. No cross-question memory."
+    note for MCPServer "No model API key or private scoring reference."
+    note for Workspace "Human browsing uses a separate FhirAccess session."

@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Run from any directory. GB10_ROOT is the parent of data/, benchmarks/ and runs/.
+set -euo pipefail
+umask 077
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+root=${GB10_ROOT:-$(dirname "$repo")}
+[[ "$root" = /* ]] || { echo 'Use an absolute GB10_ROOT' >&2; exit 2; }
+state="$root/.gb10"
+envs="$state/envs"
+sim="$envs/sim/bin/python"
+med="$root/benchmarks/MedAgentBench"
+cs="$root/benchmarks/ClinSeekAgent"
+data="$root/data/benchmarks/clinseek"
+model=google/medgemma-2-26B-A4B-it
+export PATH="$state/bootstrap/bin:$PATH"
+export UV_PYTHON_INSTALL_DIR="$state/python"
+fail() { echo "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null || fail "Missing $1"; }
+bench() { "$sim" -m clinical_sim.benchmarks "$@" --root "$root"; }
+venv() {
+    local name=$1 version=$2 dir="$envs/$1"
+    shift 2
+    if [[ ! -x "$dir/bin/python" ]]; then
+        uv venv --python "$version" "$dir" || return 1
+    fi
+    uv pip install --python "$dir/bin/python" "$@" || return 1
+    uv pip check --python "$dir/bin/python" || return 1
+    uv pip freeze --python "$dir/bin/python" > "$state/$name.freeze"
+}
+bootstrap() {
+    need git
+    mkdir -p "$envs" "$root/models" "$data/text" "$root/runs"
+    if ! command -v uv >/dev/null; then
+        need python3
+        python3 -m venv "$state/bootstrap" || fail 'Install uv or the system python3-venv package'
+        "$state/bootstrap/bin/python" -m pip install uv
+    fi
+    venv sim 3.12 -r requirements.lock.txt
+    venv hub 3.12 'huggingface-hub>=1,<2'
+    bench fetch
+    "$sim" -m unittest discover -s tests -p test_benchmarks.py
+}
+image() {
+    local name=$1 tag=$2
+    if [[ ! -s "$state/$name.image" ]]; then
+        docker pull "$tag" || return 1
+        docker image inspect --format '{{.Id}}' "$tag" > "$state/$name.image" || return 1
+    fi
+    docker image inspect --format '{{.Architecture}} {{.Id}}' "$(cat "$state/$name.image")"
+}
+download() {
+    "$envs/hub/bin/python" - "$root" "$model" "$1" <<'PY'
+import os, sys
+from pathlib import Path
+from huggingface_hub import HfApi, snapshot_download, hf_hub_download
+root, model, mode = sys.argv[1:]
+root = Path(root)
+state = root / '.gb10'
+api = HfApi()
+def revision(key, resolve):
+    pin = state / (key + '.revision')
+    if not pin.exists():
+        pin.write_text(resolve() + '\n')
+    return pin.read_text().strip()
+if mode == 'model':
+    rev = revision('model', lambda: api.model_info(model, revision=os.getenv('MEDGEMMA_REVISION') or 'main').sha)
+    snapshot_download(model, revision=rev, local_dir=root/'models'/rev)
+    (state/'model.ready').write_text(rev+'\n')
+else:
+    dataset = 'UCSC-VLAA/ClinSeek-Bench'
+    rev = revision('manifest', lambda: api.dataset_info(dataset).sha)
+    folder = root/'data/benchmarks/clinseek/text'
+    filename = 'ClinSeek-Bench_text.json'
+    if not (folder/filename).exists():
+        hf_hub_download(dataset, filename, repo_type='dataset', revision=rev, local_dir=folder)
+    else:
+        print('Preserving existing manifest. Verify its origin separately.')
+    bio = 'FremyCompany/BioLORD-2023'
+    rev = revision('biolord', lambda: api.model_info(bio).sha)
+    snapshot_download(bio, revision=rev, local_dir=root/'models'/rev)
+PY
+}
+revision() {
+    [[ -s "$state/model.ready" ]] || fail 'Run the model step first'
+    cat "$state/model.ready"
+}
+case "${1:-help}" in
+    setup)
+        bootstrap
+        failed=0
+        for step in stanford clinseek-env images; do
+            bash "$repo/scripts/gb10.sh" "$step" || { echo "Retry $step after correcting the error" >&2; failed=1; }
+        done
+        echo 'Next: login, model, clinseek-assets, status. See docs/GB10.md.'
+        exit "$failed" ;;
+    stanford)
+        venv stanford 3.9 -r "$med/requirements.txt"
+        (cd "$med" && "$envs/stanford/bin/python" -m src.assigner --help >/dev/null) ;;
+    clinseek-env)
+        venv driver 3.12 -r "$cs/venvs/requirements/bedrock_agent.txt"
+        venv ehr 3.12 -r "$cs/venvs/requirements/mcp_ehr.txt"
+        (cd "$cs" && PYTHONPATH="$cs/clinseekagent:$cs/src" "$envs/driver/bin/python" clinseekagent/run_text.py --help >/dev/null)
+        (cd "$cs" && PYTHONPATH="$cs/src" "$envs/ehr/bin/python" src/run_mcp_server.py --help >/dev/null) ;;
+    images)
+        need docker
+        image vllm "${VLLM_IMAGE:-vllm/vllm-openai:latest-aarch64}"
+        image stanford "${STANFORD_IMAGE:-jyxsu6/medagentbench:latest}" ;;
+    login) exec "$envs/hub/bin/hf" auth login ;;
+    model|clinseek-assets) download "$1" ;;
+    serve)
+        rev=$(revision)
+        need nvidia-smi
+        nvidia-smi
+        exec docker run --rm --gpus all --network host --shm-size 8g \
+          -e HF_HUB_DISABLE_TELEMETRY=1 -e VLLM_NO_USAGE_STATS=1 \
+          -e MEDGEMMA_CONTEXT="${MEDGEMMA_CONTEXT:-16384}" \
+          -v "$root/models/$rev:/weights:ro" -v "$repo/scripts/serve_medgemma.sh:/serve.sh:ro" \
+          --entrypoint bash "$(cat "$state/vllm.image")" /serve.sh /weights ;;
+    probe) bench probe ;;
+    fhir)
+        exec docker run --rm -p 127.0.0.1:8080:8080 "$(cat "$state/stanford.image")" ;;
+    worker)
+        [[ -s "$med/src/server/tasks/medagentbench/refsol.py" ]] || fail 'Install Stanford refsol.py first'
+        cd "$med"
+        export PATH="$envs/stanford/bin:$PATH"
+        exec python -m src.start_task -a -s medagentbench-std 1 ;;
+    ehr)
+        export CLINSEEK_BIOLORD_MODEL="$root/models/$(cat "$state/biolord.revision")"
+        [[ -d "$data/ehr_bench/database" && -d "$CLINSEEK_BIOLORD_MODEL" ]] || fail 'Prepare ClinSeek databases and BioLORD first'
+        export HF_HUB_OFFLINE=1 EHR_DATA_PATH="$data/ehr_bench" EHR_MCP_HOST=127.0.0.1 EHR_MCP_PORT=5003
+        export PYTHON_BIN="$envs/ehr/bin/python"
+        cd "$cs"
+        exec bash scripts/run_ehr_mcp.sh ;;
+    medagentbench|pilot|clinseek)
+        rev=$(revision)
+        export HF_HUB_OFFLINE=1
+        case "$1" in
+            medagentbench) bench medagentbench --python "$envs/stanford/bin/python" --revision "$rev" ;;
+            pilot) bench clinseek --python "$envs/driver/bin/python" --revision "$rev" --limit 1 ;;
+            clinseek) bench clinseek --python "$envs/driver/bin/python" --revision "$rev" ;;
+        esac ;;
+    status)
+        echo "Workspace $root"
+        uname -sm
+        df -h "$root"
+        if command -v free >/dev/null; then free -h; fi
+        nvidia-smi -L || echo 'GPU check unavailable'
+        docker info --format '{{.Architecture}}' || echo 'Docker unavailable'
+        for f in sim.freeze hub.freeze stanford.freeze driver.freeze ehr.freeze vllm.image stanford.image model.ready; do
+            [[ -s "$state/$f" ]] && echo "Recorded $f" || echo "Missing $f"
+        done
+        [[ -d "$data/ehr_bench/database" ]] || echo 'ClinSeek database directory missing'
+        [[ -x "$sim" ]] || fail 'Run setup first'
+        bench status ;;
+    help|-h|--help)
+        echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
+        echo 'Retry individual installation stages with stanford, clinseek-env or images.' ;;
+    *) fail "Unknown step: $1" ;;
+esac

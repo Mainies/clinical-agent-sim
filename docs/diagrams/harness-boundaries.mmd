@@ -1,0 +1,25 @@
+%% Target design: agent is policy; harness supplies skills and constraints.
+%% Not implemented. See docs/HARNESS_PLAN.md for decisions and stages.
+flowchart LR
+    Q[Clinician question] --> H
+    P[Frozen task and run policy] --> H
+    subgraph Harness[Evaluation harness]
+        H[Episode supervisor]
+        B[Shared budget and event ledger]
+        K[Versioned skill registry and execution]
+        M[Metered model gateway]
+        T[Scoped FHIR gateway]
+        H --- B
+        H --- K
+        K --- B
+        B --- M
+        B --- T
+    end
+    H -->|Task packet and skill results| A[Agent policy]
+    A -->|Model requests| M
+    M <-->|Provider API| L[Selected model]
+    A <-->|Tool requests and delivered observations| T
+    T <-->|Read-only FHIR API| F[FHIR environment]
+    A -->|Invoke skill or submit answer| H
+    H -->|Answer and trace| E[Independent evaluator]
+    R[Private reference and rubric] --> E

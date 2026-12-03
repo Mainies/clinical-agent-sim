@@ -1,0 +1,23 @@
+# Clinical datasets and derived episode outputs remain local.
+/datasets/
+/runs/
+/outputs/
+/.runtime/
+.env
+.env.*
+!.env.example
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local benchmark workspaces, model checkpoints and private inputs.
+/.gb10/
+/benchmarks/
+/data/
+/models/
+*.safetensors
+*.gguf
+*.pem
+*.key
+*.private.*

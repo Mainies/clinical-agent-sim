@@ -1,0 +1,49 @@
+sequenceDiagram
+    autonumber
+    actor Human as Clinician / researcher
+    participant UI as Local chart viewer
+    participant Runner as Python agent harness
+    participant Model as Luna / OpenAI API
+    participant Tools as FhirAccess boundary
+    participant FHIR as HAPI FHIR R4 server
+
+    Note over Runner,FHIR: Fixed case snapshot; clinical time does not advance
+    Note over Runner,Tools: Public bundle defines allowed resources and expected content<br/>Private diagnoses and scoring references stay outside runtime
+
+    opt Human inspects chart
+        Human->>UI: Browse notes, labs and imaging
+        UI->>Tools: Retrieve chart through workspace backend
+        Tools->>FHIR: Patient-scoped GET requests
+        FHIR-->>Tools: FHIR resources
+        Tools-->>UI: Verified chart data
+        Note over UI,Runner: Human browsing is not added to model context
+    end
+
+    Human->>UI: Submit one clinical question
+    UI->>Runner: Start consultation
+    Runner->>Runner: Build initial context and open run log
+    Note over Runner,Model: Instructions + question + patient ID + brief chief complaint<br/>API guide and tool schemas; full chart is not preloaded
+
+    loop Up to 8 retrieval turns; stop early on answer or finish_retrieval
+        Runner->>Model: Context, previous results and tool definitions
+        Model-->>Runner: One tool request, finish signal, or early answer
+        opt FHIR tool requested
+            Runner->>Tools: capabilities / search / read / next_page
+            Tools->>Tools: Enforce patient scope and allowed request
+            Tools->>FHIR: Read-only FHIR HTTP GET
+            FHIR-->>Tools: Resource, search Bundle or OperationOutcome
+            Tools->>Tools: Verify snapshot content and pagination origin
+            Tools-->>Runner: FHIR JSON + decoded text attachments
+            Runner->>Runner: Log request/result; append evidence within budget
+        end
+    end
+
+    opt No early answer and run has not failed
+        Runner->>Model: Final-answer request; tools disabled
+        Model-->>Runner: Answer with resource citations and limitations
+    end
+    Runner->>Runner: Save answer or failure, usage and audit trace
+    Runner-->>UI: Answer and trace, or explicit failure; no clinical score
+    UI-->>Human: Display result for review
+
+    Note over Runner,FHIR: Native function tools; MCP is not implemented; KB is disabled<br/>No orders, chart writes or simulated patient responses

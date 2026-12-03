@@ -1,0 +1,10 @@
+flowchart LR
+    N[NEJM case fields] --> F[One FHIR R4 backend]
+    M[MIMIC source tables] --> F
+    S[Synthea source FHIR] --> F
+    F --> E[One EMR / 147 charts / common clinical sections]
+    E --> Q[Clinician question]
+    Q --> A[Agent policy]
+    A <--> H[Scoped MCP tools / selected chart only]
+    H <--> F
+    A --> R[Answer with chart references]
