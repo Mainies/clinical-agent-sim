@@ -9,7 +9,7 @@ import textwrap
 ROOT = Path(__file__).resolve().parents[1]
 FILES = [
     'requirements.lock.txt', 'config/compact.json', 'scripts/gb10.sh',
-    'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
+    'scripts/gb10_server.py', 'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
     'tests/test_benchmarks.py',
 ] + ['clinical_sim/' + module + '.py' for module in (
     '__init__ agent api_smoke convert benchmarks capabilities consult events evidence fhir_access graph_runner '

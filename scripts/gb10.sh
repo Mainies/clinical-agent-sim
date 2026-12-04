@@ -138,14 +138,10 @@ case "${1:-help}" in
     login) exec "$envs/hub/bin/hf" auth login ;;
     model|clinseek-assets) download "$1" ;;
     serve)
-        rev=$(revision)
         need nvidia-smi
+        need docker
         nvidia-smi
-        exec docker run --rm --gpus all --network host --shm-size 8g \
-          -e HF_HUB_DISABLE_TELEMETRY=1 -e VLLM_NO_USAGE_STATS=1 \
-          -e MEDGEMMA_CONTEXT="${MEDGEMMA_CONTEXT:-16384}" \
-          -v "$root/models/$rev:/weights:ro" -v "$repo/scripts/serve_medgemma.sh:/serve.sh:ro" \
-          --entrypoint bash "$(cat "$state/vllm.image")" /serve.sh /weights ;;
+        exec python3 "$repo/scripts/gb10_server.py" "$repo" "$root" "$model" ;;
     probe) bench probe ;;
     fhir)
         exec docker run --rm -p 127.0.0.1:8080:8080 "$(cat "$state/stanford.image")" ;;
