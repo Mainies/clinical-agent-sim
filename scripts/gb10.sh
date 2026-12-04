@@ -24,8 +24,21 @@ venv() {
     if [[ ! -x "$dir/bin/python" ]]; then
         uv venv --python "$version" "$dir" || return 1
     fi
+    # Only the separate vLLM container needs CUDA. Avoid incompatible CUDA
+    # wheels on aarch64, including when retrying a partial installation.
+    case "$name" in
+        driver|ehr|stanford)
+            set -- --torch-backend cpu --upgrade-package torch "$@" ;;
+    esac
     uv pip install --python "$dir/bin/python" "$@" || return 1
     uv pip check --python "$dir/bin/python" || return 1
+    case "$name" in
+        driver|ehr|stanford)
+            "$dir/bin/python" -c 'import torch
+print("Benchmark PyTorch", torch.__version__)
+if torch.version.cuda is not None:
+    raise SystemExit("Expected CPU PyTorch in benchmark environment")' || return 1 ;;
+    esac
     uv pip freeze --python "$dir/bin/python" > "$state/$name.freeze"
 }
 bootstrap() {
