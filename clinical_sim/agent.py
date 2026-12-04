@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import gemma_output
 from .events import RunLog  # Public compatibility export
 from .capabilities import TOOLS  # Public compatibility export
 from .fhir_access import InfrastructureError, NoRedirect, decoded_attachments, SEARCH_PARAMS
@@ -84,6 +85,8 @@ class ChatModel:
 
     def prepare(self, payload):
         if self.config.api_style == "chat_completions":
+            if self.config.model == gemma_output.MODEL:
+                return {**payload, **gemma_output.request_options()}
             return payload
         items, instructions = [], []
         for message in payload["messages"]:
@@ -122,6 +125,8 @@ class ChatModel:
                 raise InfrastructureError("Model response exceeded transport limit")
             result = json.loads(data)
             if self.config.api_style == "chat_completions":
+                if self.config.model == gemma_output.MODEL:
+                    return gemma_output.parse_response(result, data)
                 return result
             if result.get("model") != self.config.model:
                 raise InfrastructureError("Provider returned a different model identity")

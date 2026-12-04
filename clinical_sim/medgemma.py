@@ -4,8 +4,8 @@ from urllib.request import ProxyHandler, build_opener
 
 from .agent import ChatModel, ModelConfig
 from .fhir_access import NoRedirect
+from .gemma_output import MODEL
 
-MODEL = 'google/medgemma-2-26B-A4B-it'
 BASE = 'http://127.0.0.1:8000/v1'
 
 
@@ -51,11 +51,9 @@ def probe(*, tools=True):
     client = ChatModel(config())
 
     def complete(messages, **extra):
-        # Match the GB10 vLLM launch default without changing other backends.
-        if MODEL == MODEL:
-            extra['chat_template_kwargs'] = {'enable_thinking': False}
-        result = client.complete(dict(model=MODEL, messages=messages, temperature=0,
-                                      max_tokens=512, **extra), timeout=180)
+        payload = client.prepare(dict(model=client.config.model, messages=messages, temperature=0,
+                                      max_tokens=512, **extra))
+        result = client.complete(payload, timeout=180)
         if result.get('model') != MODEL or len(result['choices']) != 1:
             raise ValueError('Unexpected model or choice count')
         usage = result.get('usage') or {}

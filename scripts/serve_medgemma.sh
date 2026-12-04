@@ -7,4 +7,4 @@ export HF_HUB_OFFLINE=1
 exec vllm serve "$weights" --served-model-name google/medgemma-2-26B-A4B-it \
   --host "${MEDGEMMA_BIND:-127.0.0.1}" --port 8000 --dtype bfloat16 --max-num-seqs 1 \
   --max-model-len "${MEDGEMMA_CONTEXT:-16384}" --enable-auto-tool-choice \
-  --tool-call-parser gemma4 --default-chat-template-kwargs '{"enable_thinking":false}'
+  --tool-call-parser gemma4 --reasoning-parser gemma4 --default-chat-template-kwargs '{"enable_thinking":false}'

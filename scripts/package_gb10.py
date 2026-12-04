@@ -12,7 +12,7 @@ FILES = [
     'scripts/gb10_server.py', 'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
     'tests/test_benchmarks.py',
 ] + ['clinical_sim/' + module + '.py' for module in (
-    '__init__ agent api_smoke convert benchmarks capabilities consult events evidence fhir_access graph_runner '
+    '__init__ agent api_smoke convert benchmarks capabilities consult events evidence fhir_access gemma_output graph_runner '
     'harness mcp_client mcp_server medgemma rendering snapshot trace_review'
 ).split()]
 

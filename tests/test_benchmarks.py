@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 from clinical_sim import benchmarks as b, medgemma as m
+from clinical_sim.fhir_access import InfrastructureError
 
 
 def response(reason, **message):
@@ -44,6 +46,46 @@ class Benchmarks(unittest.TestCase):
             complete.return_value = bad
             with self.assertRaises(ValueError):
                 m.probe()
+
+    @patch.object(m, 'check_identity')
+    @patch('urllib.request.build_opener')
+    def test_gemma_wire_round_trip(self, build, identity):
+        def wire(reason, **message):
+            return io.BytesIO(json.dumps(response(reason, **message)).encode())
+        for content in ('violet-731', '<|channel>thought\n<channel|>violet-731<turn|>',
+                        '<|channel>thought\nnot the answer<channel|>violet-731<eos>',
+                        'thought\nviolet-731'):
+            build.return_value.open.side_effect = [
+                wire('tool_calls', content='<|channel>thought\n<channel|>', tool_calls=[CALL]),
+                wire('stop', content=content)]
+            m.probe()
+            sent = json.loads(build.return_value.open.call_args.args[0].data)
+            self.assertFalse(sent['skip_special_tokens'])
+            self.assertFalse(sent['chat_template_kwargs']['enable_thinking'])
+            self.assertEqual(sent['messages'][-2]['content'], '')
+            self.assertEqual(sent['messages'][-2]['tool_calls'], [CALL])
+
+    @patch.object(m, 'check_identity')
+    @patch('urllib.request.build_opener')
+    def test_no_answer_inside_thought_can_pass(self, build, identity):
+        for content, error in [('<|channel>thought\nviolet-731', InfrastructureError),
+                               ('<|channel>thought\nviolet-731<channel|>', ValueError),
+                               ('<|channel>thought\nviolet-731<channel|>wrong', ValueError)]:
+            raw = response('stop', content=content)
+            build.return_value.open.return_value = io.BytesIO(json.dumps(raw).encode())
+            with self.assertRaises(error):
+                m.probe(tools=False)
+
+    @patch('urllib.request.build_opener')
+    def test_gemma_preserves_usage_and_only_returns_answer(self, build):
+        raw = response('stop', content='final', reasoning='private', reasoning_content='private')
+        raw['usage'] = {'completion_tokens': 10}
+        build.return_value.open.return_value = io.BytesIO(json.dumps(raw).encode())
+        client = m.ChatModel(m.config())
+        result = client.complete(client.prepare({'messages': []}), timeout=1)
+        self.assertEqual(result['usage'], raw['usage'])
+        self.assertEqual(result['choices'][0]['message'], {'content':'final'})
+        self.assertEqual(len(result['gemma_parser']['wire_sha256']), 64)
 
     def test_probe_reports_strict_failure_cause(self):
         for reason, text, code in [('length', 'violet-731', 'TRUNCATED'),
