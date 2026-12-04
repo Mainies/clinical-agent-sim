@@ -43,6 +43,24 @@ class Benchmarks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.probe()
 
+    def test_probe_reports_strict_failure_cause(self):
+        for reason, text, code in [('length', 'violet-731', 'TRUNCATED'),
+                                   ('stop', None, 'EMPTY'),
+                                   ('stop', '**violet-731**', 'EXTRA_TEXT'),
+                                   ('stop', 'blue', 'WRONG_VALUE')]:
+            choice = response(reason, content=text, reasoning='never print this')['choices'][0]
+            with self.assertRaisesRegex(ValueError, 'AFTER_LOOKUP ' + code) as caught:
+                m.check_reply(choice, 'violet-731', 'AFTER_LOOKUP')
+            self.assertNotIn('never print this', str(caught.exception))
+
+    @patch.object(m, 'probe', side_effect=[ValueError('TEXT WRONG_VALUE'), None])
+    def test_probe_runs_both_checks_and_preserves_failure(self, probe):
+        with patch('builtins.print') as out:
+            self.assertEqual(b.main(['probe']), 1)
+        self.assertEqual([c.kwargs['tools'] for c in probe.call_args_list], [False, True])
+        self.assertIn('TEXT WRONG_VALUE', str(out.call_args_list))
+        self.assertIn('tools-off answer passed', str(out.call_args_list))
+
     def test_native_interfaces(self):
         config = b.assignment(Path('/run'))
         params = config['definition']['agent']['medgemma2']['parameters']

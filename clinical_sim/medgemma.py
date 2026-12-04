@@ -21,6 +21,31 @@ def check_identity():
         raise ValueError('Local server does not advertise ' + MODEL)
 
 
+def check_reply(choice, expected, stage):
+    """Diagnose only the patient-free fixture. Never print a full model payload."""
+    msg = choice.get('message') or {}
+    reason = choice.get('finish_reason')
+    content = msg.get('content')
+    text = content.strip() if isinstance(content, str) else ''
+    if reason == 'length':
+        problem = 'TRUNCATED'
+    elif msg.get('tool_calls'):
+        problem = 'EXTRA_CALL'
+    elif reason != 'stop':
+        problem = 'STOP_REASON'
+    elif not text:
+        problem = 'EMPTY'
+    elif text == expected:
+        return
+    elif expected in text:
+        problem = 'EXTRA_TEXT'
+    else:
+        problem = 'WRONG_VALUE'
+    reasoning = bool(msg.get('reasoning') or msg.get('reasoning_content'))
+    raise ValueError(f'{stage} {problem} finish={reason!a} reasoning_present={reasoning} '
+                     f'expected={expected!a} received={text[:96]!a}')
+
+
 def probe(*, tools=True):
     check_identity()
     client = ChatModel(config())
@@ -40,17 +65,14 @@ def probe(*, tools=True):
         choice = complete(messages, tools=[dict(type='function', function=schema)], tool_choice='auto')
         calls = choice['message'].get('tool_calls') or []
         if choice['finish_reason'] != 'tool_calls' or len(calls) != 1:
-            raise ValueError('Expected exactly one complete structured call')
+            raise ValueError(f"LOOKUP CALL_FORMAT finish={choice['finish_reason']!a} calls={len(calls)}")
         call = calls[0]
         fn = call['function']
         if (not call['id'] or call['type'] != 'function' or fn['name'] != 'lookup'
                 or json.loads(fn['arguments']) != {'key': 'demo'}):
-            raise ValueError('Invalid synthetic lookup')
+            raise ValueError('LOOKUP CALL_ARGUMENTS expected lookup(key=demo)')
         messages.extend([dict(role='assistant', content=choice['message'].get('content'), tool_calls=calls),
                          dict(role='tool', tool_call_id=call['id'], content=expected)])
     else:
         messages = [dict(role='user', content='Reply with exactly ' + expected)]
-    final = complete(messages)
-    if (final['finish_reason'] != 'stop' or final['message'].get('tool_calls')
-            or (final['message'].get('content') or '').strip() != expected):
-        raise ValueError('Incomplete or incorrect synthetic response')
+    check_reply(complete(messages), expected, 'AFTER_LOOKUP' if tools else 'TEXT')

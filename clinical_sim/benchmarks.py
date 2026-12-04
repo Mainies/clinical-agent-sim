@@ -149,11 +149,16 @@ def main(argv=None):
     root = args.root.resolve()
     try:
         if args.action == 'probe':
-            medgemma.probe(tools=False)
-            print('Text passed')
-            medgemma.probe()
-            print('Structured call and tools-off answer passed')
-            return 0
+            failed = False
+            for tools, label in ((False, 'Text'), (True, 'Structured call and tools-off answer')):
+                try:
+                    medgemma.probe(tools=tools)
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+                    print(f'{label} failed: {exc}', flush=True)
+                    failed = True
+                else:
+                    print(f'{label} passed', flush=True)
+            return int(failed)
         if args.action in PINS:
             if not args.revision or not args.revision.strip():
                 parser.error('Supply the served checkpoint --revision')
