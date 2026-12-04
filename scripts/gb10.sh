@@ -9,6 +9,9 @@ root=${GB10_ROOT:-$(dirname "$repo")}
 state="$root/.gb10"
 envs="$state/envs"
 sim="$envs/sim/bin/python"
+# Keep any partially installed environments untouched on repair.
+driver="$envs/driver-cpu312/bin/python"
+ehr="$envs/ehr-cpu312/bin/python"
 med="$root/benchmarks/MedAgentBench"
 cs="$root/benchmarks/ClinSeekAgent"
 data="$root/data/benchmarks/clinseek"
@@ -19,7 +22,12 @@ fail() { echo "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || fail "Missing $1"; }
 bench() { "$sim" -m clinical_sim.benchmarks "$@" --root "$root"; }
 venv() {
-    local name=$1 version=$2 dir="$envs/$1"
+    local name=$1 version=$2 dir="$envs/$1" pywheel=https://download-r2.pytorch.org/whl/cpu
+    case "$name" in
+        driver) dir=${driver%/bin/python} ;;
+        ehr) dir=${ehr%/bin/python} ;;
+    esac
+    echo "Installing $name in $dir"
     shift 2
     if [[ ! -x "$dir/bin/python" ]]; then
         uv venv --python "$version" "$dir" || return 1
@@ -27,7 +35,15 @@ venv() {
     # Only the separate vLLM container needs CUDA. Avoid incompatible CUDA
     # wheels on aarch64, including when retrying a partial installation.
     case "$name" in
-        driver|ehr|stanford)
+        driver|ehr)
+            [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || fail 'ClinSeek GB10 wheels require Linux aarch64'
+            if [[ "$name" == driver ]]; then
+                set -- "torch @ $pywheel/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=75941d429aaf4450bcd364345d7677e2d54aad45b38fbfcb1c0552450a6e9c40" "$@"
+            else
+                set -- "torch @ $pywheel/torch-2.9.1%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=3bf9b442a51a2948e41216a76d7ab00f0694cfcaaa51b6f9bcab57b7f89843e6" \
+                    "torchvision @ $pywheel/torchvision-0.24.1-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=28157649758fb97491de0db478d5d6e73c23b508e54de20adbc35e6b3aa72443" "$@"
+            fi ;;
+        stanford)
             set -- --torch-backend cpu --upgrade-package torch "$@" ;;
     esac
     uv pip install --python "$dir/bin/python" "$@" || return 1
@@ -113,8 +129,8 @@ case "${1:-help}" in
     clinseek-env)
         venv driver 3.12 -r "$cs/venvs/requirements/bedrock_agent.txt"
         venv ehr 3.12 -r "$cs/venvs/requirements/mcp_ehr.txt"
-        (cd "$cs" && PYTHONPATH="$cs/clinseekagent:$cs/src" "$envs/driver/bin/python" clinseekagent/run_text.py --help >/dev/null)
-        (cd "$cs" && PYTHONPATH="$cs/src" "$envs/ehr/bin/python" src/run_mcp_server.py --help >/dev/null) ;;
+        (cd "$cs" && PYTHONPATH="$cs/clinseekagent:$cs/src" "$driver" clinseekagent/run_text.py --help >/dev/null)
+        (cd "$cs" && PYTHONPATH="$cs/src" "$ehr" src/run_mcp_server.py --help >/dev/null) ;;
     images)
         need docker
         image vllm "${VLLM_IMAGE:-vllm/vllm-openai:latest-aarch64}"
@@ -142,7 +158,7 @@ case "${1:-help}" in
         export CLINSEEK_BIOLORD_MODEL="$root/models/$(cat "$state/biolord.revision")"
         [[ -d "$data/ehr_bench/database" && -d "$CLINSEEK_BIOLORD_MODEL" ]] || fail 'Prepare ClinSeek databases and BioLORD first'
         export HF_HUB_OFFLINE=1 EHR_DATA_PATH="$data/ehr_bench" EHR_MCP_HOST=127.0.0.1 EHR_MCP_PORT=5003
-        export PYTHON_BIN="$envs/ehr/bin/python"
+        export PYTHON_BIN="$ehr"
         cd "$cs"
         exec bash scripts/run_ehr_mcp.sh ;;
     medagentbench|pilot|clinseek)
@@ -150,8 +166,8 @@ case "${1:-help}" in
         export HF_HUB_OFFLINE=1
         case "$1" in
             medagentbench) bench medagentbench --python "$envs/stanford/bin/python" --revision "$rev" ;;
-            pilot) bench clinseek --python "$envs/driver/bin/python" --revision "$rev" --limit 1 ;;
-            clinseek) bench clinseek --python "$envs/driver/bin/python" --revision "$rev" ;;
+            pilot) bench clinseek --python "$driver" --revision "$rev" --limit 1 ;;
+            clinseek) bench clinseek --python "$driver" --revision "$rev" ;;
         esac ;;
     status)
         echo "Workspace $root"
