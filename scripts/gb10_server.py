@@ -42,10 +42,21 @@ def owned(info, repo, root):
     script = mounts.get('/serve.sh', {}).get('Source')
     weights = Path(mounts.get('/weights', {}).get('Source', '/'))
     label = (cfg.get('Labels') or {}).get('clinical-agent-sim.gb10.checkout')
+    network = info['HostConfig'].get('NetworkMode')
+    managed_network = network == 'host' or (network == 'bridge' and label == str(repo))
     return (label in (None, str(repo)) and script == str(repo/'scripts/serve_medgemma.sh')
             and weights.parent == root/'models' and re.fullmatch(r'[0-9a-f]{40}', weights.name) is not None
             and cfg.get('Entrypoint') == ['bash'] and cfg.get('Cmd') == ['/serve.sh', '/weights']
-            and info['HostConfig'].get('NetworkMode') == 'host')
+            and managed_network)
+
+
+def ready_inside(cid):
+    """Distinguish a slow model load from an unreachable published port."""
+    check = ("from urllib.request import build_opener, ProxyHandler; "
+             "build_opener(ProxyHandler({})).open('http://127.0.0.1:8000/v1/models', timeout=2).close()")
+    result = subprocess.run(['docker', 'exec', cid, 'python3', '-c', check],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode == 0
 
 
 def serve(repo, root, model):
@@ -88,7 +99,8 @@ def serve(repo, root, model):
                 raise ValueError('Port 8000 is unavailable. No unrelated process will be stopped.') from e
         # Retain a failed container so its logs survive early startup errors.
         cid = docker('run', '-d', '--name', name, '--label', f'clinical-agent-sim.gb10.checkout={repo}',
-                     '--gpus', 'all', '--network', 'host', '--shm-size', '8g',
+                     '--gpus', 'all', '--network', 'bridge', '--publish', '127.0.0.1:8000:8000',
+                     '-e', 'MEDGEMMA_BIND=0.0.0.0', '--shm-size', '8g',
                      '-e', 'HF_HUB_DISABLE_TELEMETRY=1', '-e', 'VLLM_NO_USAGE_STATS=1',
                      '-e', f'MEDGEMMA_CONTEXT={ctx}', '-v', f'{weights}:/weights:ro',
                      '-v', f'{repo}/scripts/serve_medgemma.sh:/serve.sh:ro',
@@ -96,6 +108,8 @@ def serve(repo, root, model):
         print(f'Starting {name}. Logs: docker logs -f {name}', flush=True)
         local = build_opener(ProxyHandler({}))
         deadline = time.monotonic() + 900
+        next_check = time.monotonic() + 15
+        internal_success = False
         while time.monotonic() < deadline:
             if docker('inspect', '--format', '{{.State.Running}}', cid).strip() != 'true':
                 docker('logs', '--tail', '30', cid, capture=False)
@@ -104,6 +118,16 @@ def serve(repo, root, model):
                 with local.open('http://127.0.0.1:8000/v1/models', timeout=3) as res:
                     ids = [m['id'] for m in json.load(res)['data']]
             except (URLError, TimeoutError, ConnectionError):
+                if time.monotonic() >= next_check:
+                    if ready_inside(cid):
+                        if internal_success:
+                            raise ValueError('Model ready inside Docker but unreachable from this shell. '
+                                             'Check whether Docker uses a remote host or VM. '
+                                             'The container is still running. No model reload is needed.')
+                        internal_success = True
+                    else:
+                        internal_success = False
+                    next_check = time.monotonic() + 15
                 time.sleep(2)
                 continue
             if model not in ids:

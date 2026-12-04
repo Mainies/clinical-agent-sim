@@ -20,7 +20,11 @@ export PATH="$state/bootstrap/bin:$PATH"
 export UV_PYTHON_INSTALL_DIR="$state/python"
 fail() { echo "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || fail "Missing $1"; }
-bench() { "$sim" -m clinical_sim.benchmarks "$@" --root "$root"; }
+bench() {
+    # Keep local inference on the same direct route as the readiness check.
+    local bypass="${no_proxy:-${NO_PROXY:-}},127.0.0.1,localhost"
+    NO_PROXY="$bypass" no_proxy="$bypass" "$sim" -m clinical_sim.benchmarks "$@" --root "$root"
+}
 venv() {
     local name=$1 version=$2 dir="$envs/$1" pywheel=https://download-r2.pytorch.org/whl/cpu
     case "$name" in
