@@ -31,6 +31,8 @@ class Benchmarks(unittest.TestCase):
         m.probe()
         identity.assert_called_once()
         final = complete.call_args.args[0]
+        for request in complete.call_args_list:
+            self.assertEqual(request.args[0]['chat_template_kwargs'], {'enable_thinking': False})
         self.assertNotIn('tools', final)
         self.assertEqual(final['messages'][-1]['tool_call_id'], 'abc')
 

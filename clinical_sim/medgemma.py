@@ -51,15 +51,23 @@ def probe(*, tools=True):
     client = ChatModel(config())
 
     def complete(messages, **extra):
+        # Match the GB10 vLLM launch default without changing other backends.
+        if MODEL == MODEL:
+            extra['chat_template_kwargs'] = {'enable_thinking': False}
         result = client.complete(dict(model=MODEL, messages=messages, temperature=0,
                                       max_tokens=512, **extra), timeout=180)
         if result.get('model') != MODEL or len(result['choices']) != 1:
             raise ValueError('Unexpected model or choice count')
+        usage = result.get('usage') or {}
+        details = usage.get('completion_tokens_details') or {}
+        stage = 'lookup' if 'tools' in extra else 'after lookup' if tools else 'text'
+        print(f"{stage}: output tokens={usage.get('completion_tokens', 'unreported')}, "
+              f"reasoning tokens={details.get('reasoning_tokens', 'unreported')}", flush=True)
         return result['choices'][0]
 
     expected = 'violet-731'
     if tools:
-        messages = [dict(role='user', content='Call lookup once with key demo. Return only its value.')]
+        messages = [dict(role='user', content='Call lookup once with key demo. Copy the returned value exactly as your entire final reply. No explanation, quotes, punctuation around the value, or Markdown.')]
         schema = dict(name='lookup', description='Read a synthetic value', parameters=dict(
             type='object', properties={'key': {'type': 'string'}}, required=['key']))
         choice = complete(messages, tools=[dict(type='function', function=schema)], tool_choice='auto')
