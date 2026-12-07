@@ -8,12 +8,12 @@ import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = [
-    'requirements.lock.txt', 'config/compact.json', 'scripts/gb10.sh',
+    'requirements.lock.txt', 'config/compact.json', 'config/context-pilot.json', 'config/shared-views.json', 'scripts/gb10.sh',
     'scripts/gb10_server.py', 'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
     'tests/test_benchmarks.py',
 ] + ['clinical_sim/' + module + '.py' for module in (
     '__init__ agent api_smoke convert benchmarks capabilities consult events evidence fhir_access gemma_output graph_runner '
-    'harness mcp_client mcp_server medgemma rendering snapshot trace_review'
+    'harness mcp_client mcp_server medgemma navigation provenance rendering snapshot trace_review working_memory clinical_views view_access review_access chart_operations'
 ).split()]
 
 HEADER = r"""#!/usr/bin/env bash

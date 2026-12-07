@@ -12,6 +12,7 @@ from .fhir_access import FhirAccess, ToolInputError
 def check_projection(case):
     provenance=json.loads((case/'private/projection.json').read_text())
     source=Path(provenance['source'])
+    if provenance['source']=='private/visible.json': source=case/source
     if sha(source)!=provenance['sha256']: raise ValueError('Source changed')
     visible=json.loads(source.read_text())
     bundle=json.loads((case/'bundle.json').read_text())
@@ -35,6 +36,12 @@ def check_projection(case):
     return len(ledger)
 
 
+def read_pinned(path, item):
+    if sha(path) != item['bundle_sha256']:
+        raise ValueError('Bundle changed')
+    return json.loads(path.read_text())
+
+
 def run(root,output,base,import_bundles=False):
     root,output=Path(root),Path(output)
     if output.exists(): raise ValueError('Use a fresh output directory')
@@ -51,23 +58,26 @@ def run(root,output,base,import_bundles=False):
         if any(i['severity'] in ('error','fatal') for i in issues): raise ValueError('R4 validation failed')
         severities.update(i['severity'] for i in issues)
         rows+=check_projection(path.parent)
-        prepared.append((item,json.loads(path.read_text()),manifest))
+        prepared.append((item,path,manifest))
     client=Client(base,output/'http')
     if client.request('GET','metadata')['fhirVersion']!='4.0.1': raise ValueError('Requires FHIR R4')
     if import_bundles:
         patients=client.request('GET','Patient?_count=1')
         if patients.get('entry') or patients.get('total',0): raise ValueError('Import requires an empty dedicated server')
-        for item,bundle,_ in prepared:
+        for item,path,_ in prepared:
+            bundle=read_pinned(path,item)
             response=client.request('POST','',bundle)
             if response.get('type')!='transaction-response' or len(response['entry'])!=len(bundle['entry']): raise ValueError('Incomplete import')
             if not all(e['response']['status'].split()[0] in ('200','201') for e in response['entry']): raise ValueError('Import failed')
             print(item['id']+' imported',flush=True)
     results=[]
-    for index,(item,bundle,manifest) in enumerate(prepared):
+    for index,(item,path,manifest) in enumerate(prepared):
+        bundle=read_pinned(path,item)
         access=FhirAccess(bundle,base,snapshot_info=manifest)
         chart=access.chart() # checks every returned source field and complete resource identity set
         if len(chart['resources'])!=len(bundle['entry']): raise ValueError('Incomplete chart')
-        foreign=prepared[(index+1)%len(prepared)][2]['patient_reference']
+        foreign=(prepared[(index+1)%len(prepared)][2]['patient_reference'] if len(prepared)>1
+                 else 'Patient/00000000-0000-4000-8000-000000000000')
         for tool,args in [('fhir_read',{'resource_type':'Patient','id':foreign.split('/')[1]}),
                           ('fhir_search',{'resource_type':'Observation','params':{'patient':foreign}})]:
             try: access.execute(tool,args)

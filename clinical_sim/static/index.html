@@ -1,10 +1,18 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Clinical workspace</title><link rel="stylesheet" href="./style.css"><script src="./voice.js" defer></script><script src="./app.js" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Clinical workspace</title><link rel="stylesheet" href="./style.css"><script src="./voice.js" defer></script><script src="./markdown-it.min.js" defer></script><script src="./app.js" defer></script></head>
 <body>
-<header class="topbar"><a class="brand" href="/" aria-label="Clinical workspace home"><span class="brand-mark">+</span><span>Clinical workspace</span></a><div class="top-actions"><span id="connection-state" class="pill">Connecting to chart</span><button class="quiet" id="chart-details">Chart details</button><button class="quiet" id="refresh">Refresh</button><button class="quiet" id="toggle-assistant" aria-expanded="false" aria-controls="assistant-panel">Ask assistant</button></div></header>
+<header class="topbar"><a class="brand" href="/" aria-label="Clinical workspace home"><span class="brand-mark">+</span><span>Clinical workspace</span></a><button id="cohort-picker" class="quiet" hidden>Switch patient</button><div class="top-actions"><span id="connection-state" class="pill">Connecting to chart</span><button class="quiet" id="chart-details">Chart details</button><button class="quiet" id="refresh">Refresh</button><button class="quiet" id="toggle-assistant" aria-expanded="false" aria-controls="assistant-panel" disabled>Ask assistant</button></div></header>
 <main>
-  <div id="cohort-picker" class="cohort-picker" hidden><label for="case-select">Patient chart</label><select id="case-select" aria-label="Patient chart"></select></div>
+  <dialog id="patient-picker" aria-labelledby="picker-heading">
+    <form id="patient-form">
+      <div class="dialog-heading"><h2 id="picker-heading">Open patient chart</h2><button id="close-picker" class="quiet" type="button">Cancel</button></div>
+      <label for="patient-filter">Find patient by chart label or number</label>
+      <input type="search" id="patient-filter" autocomplete="off" autofocus>
+      <select id="case-select" size="10" aria-label="Patient chart"></select>
+      <div class="dialog-heading"><span id="patient-count" role="status"></span><button id="open-patient" class="primary" type="submit">Open chart</button></div>
+    </form>
+  </dialog>
   <section class="patient-banner" aria-label="Patient identification">
     <div class="patient-avatar" aria-hidden="true">PT</div>
     <div class="patient-heading"><h1 id="patient-name">Loading patient…</h1><p id="patient-info" class="muted">Verifying chart…</p><button id="patient-details" class="text-button" disabled>Patient details</button></div>
@@ -23,35 +31,43 @@
         <button data-tab="findings"><span class="nav-icon" aria-hidden="true">▥</span>Clinical findings</button>
         <button data-tab="problems"><span class="nav-icon" aria-hidden="true">≡</span>Problems &amp; allergies</button>
         <button data-tab="medications"><span class="nav-icon" aria-hidden="true">⊕</span>Medications</button>
-        <button data-tab="results"><span class="nav-icon" aria-hidden="true">▥</span>Results <span id="lab-count" class="nav-count"></span></button>
+        <button data-tab="results"><span class="nav-icon" aria-hidden="true">▥</span>Results</button>
         <button data-tab="imaging"><span class="nav-icon" aria-hidden="true">▧</span>Reports</button>
-        <button data-tab="notes"><span class="nav-icon" aria-hidden="true">▱</span>Documentation <span id="note-count" class="nav-count"></span></button>
+        <button data-tab="notes"><span class="nav-icon" aria-hidden="true">▱</span>Documentation</button>
         <button data-tab="other"><span class="nav-icon" aria-hidden="true">⋯</span>Other records</button>
         
       </nav>
       <div class="chart-workarea">
-        <div class="chart-toolbar"><div><h2 id="chart-heading">Overview</h2></div><span id="resource-count" class="count-tag">— records</span></div>
+        <div class="chart-toolbar">
+          <h2 id="chart-heading" tabindex="-1">Overview</h2>
+          <span id="resource-count" role="status"></span>
+          <div class="chart-search" role="search">
+            <input type="search" id="chart-query" aria-label="Search this patient's chart" placeholder="Search this chart" autocomplete="off" disabled>
+            <button type="button" id="clear-query" class="text-button" hidden>Clear</button>
+          </div>
+        </div>
         <div id="chart-content" class="chart-content"><div class="empty"><h3>Loading patient chart</h3><p>Retrieving chart records.</p></div></div>
         
       </div>
     </section>
-    <aside id="assistant-panel" class="agent-panel" aria-labelledby="agent-heading" hidden>
-      <div class="panel-heading"><div><h2 id="agent-heading">Clinical assistant</h2></div><div class="assistant-actions"><span class="model-tag" id="model-name"></span><button id="close-assistant" class="quiet" aria-label="Close assistant">×</button></div></div>
-      <div class="agent-body">
+    <dialog id="assistant-panel" class="agent-panel" aria-labelledby="agent-heading" hidden>
+      <div class="panel-heading"><div><h2 id="agent-heading">Clinical assistant</h2><span id="assistant-patient"></span></div><div class="assistant-actions"><button id="new-chat" class="text-button" hidden>New conversation</button><span class="model-tag" id="model-name"></span><select id="model-select" aria-label="Assistant model" hidden></select><button id="close-assistant" class="quiet" aria-label="Close assistant">×</button></div></div>
+      <div class="agent-body"><p id="model-error" class="error-text" role="alert" hidden></p>
         <details id="key-panel" class="key-panel"><summary>Connect assistant</summary><p>Your API key stays in this local app’s memory. Nothing runs until you choose <strong>Send question</strong>.</p><form id="key-form"><label for="api-key">OpenAI API key</label><div class="key-row"><input id="api-key" type="password" placeholder="Paste your API key" autocomplete="off" spellcheck="false" required><button type="submit" class="small-button">Use key</button></div></form><p id="key-error" class="error-text" role="alert" hidden></p></details>
         
-        <form id="question-form"><label for="task">Question type</label><select id="task"><option value="differential">Differential diagnosis</option><option value="summary">Clinical summary</option><option value="handoff">Clinical handoff</option><option value="management">Management and next steps</option></select><label for="question">Your question</label><textarea id="question" rows="4" maxlength="4000" required></textarea><div class="voice-controls"><button id="record-question" type="button" class="secondary" disabled>Record question</button><button id="cancel-recording" type="button" class="text-button" hidden>Cancel</button></div><p id="voice-status" class="small muted" role="status" aria-live="polite">Transcribed by OpenAI when you stop. Review before sending.</p><div id="transcript-panel" hidden><label for="transcript">Review transcript</label><textarea id="transcript" rows="4" maxlength="4000"></textarea><button id="use-transcript" type="button" class="secondary">Use as question</button><button id="discard-transcript" type="button" class="text-button">Discard</button><p class="small muted">Check names, doses and negation. Then select Send question.</p></div><button id="run-button" class="primary" type="submit" disabled>Send question</button><p id="run-help" class="small muted">Connect the assistant to ask a question.</p></form>
+        <div id="history"></div><p id="asked" hidden></p>
         
-        <div class="run-heading"><h3>Status</h3><span id="run-status" class="muted small">Ready</span></div>
+        <div class="run-heading" id="search-heading" hidden><h3>Chart activity</h3><span id="run-status" class="muted small">Ready</span></div>
         <div id="run-progress" class="progress" hidden><span></span></div>
         
-        <section id="answer-panel" class="answer-panel" hidden><div class="answer-heading"><h3 id="answer-title">Answer</h3><button id="read-answer" type="button" class="text-button" disabled>Read aloud</button><button id="copy-answer" class="text-button">Copy</button></div><div id="answer" class="answer"></div><p id="answer-note" class="small muted"></p></section>
+        <ol id="searches" aria-live="polite"></ol><section id="answer-panel" class="answer-panel" hidden><div class="answer-heading"><h3 id="answer-title">Answer</h3><button id="read-answer" type="button" class="text-button" disabled>Read aloud</button><button id="copy-answer" class="text-button">Copy</button></div><div id="answer" class="answer"></div><p id="answer-note" class="small muted"></p></section>
+                <form id="question-form"><label id="task-label" for="task">Question type</label><select id="task"><option value="differential">Differential diagnosis</option><option value="summary">Clinical summary</option><option value="handoff">Clinical handoff</option><option value="management">Management and next steps</option></select><label id="question-label" for="question">Your question</label><textarea id="question" rows="4" maxlength="4000" required></textarea><div class="voice-controls"><button id="record-question" type="button" class="secondary" disabled>Record question</button><button id="cancel-recording" type="button" class="text-button" hidden>Cancel</button></div><p id="voice-status" class="small muted" role="status" aria-live="polite">Transcribed by OpenAI when you stop. Review before sending.</p><div id="transcript-panel" hidden><label for="transcript">Review transcript</label><textarea id="transcript" rows="4" maxlength="4000"></textarea><button id="use-transcript" type="button" class="secondary">Use as question</button><button id="discard-transcript" type="button" class="text-button">Discard</button><p class="small muted">Check names, doses and negation. Then select Send question.</p></div><button id="run-button" class="primary" type="submit" disabled>Send question</button><p id="run-help" class="small muted">Connect the assistant to ask a question.</p></form>
         <details class="technical"><summary>Technical details</summary><div id="key-ready" class="key-ready" hidden><span>Connected to OpenAI</span><button class="text-button" id="forget-key">Disconnect</button></div><div class="budget-strip"><span id="action-limit"></span><span id="answer-limit"></span></div><p class="small muted">Read-only FHIR access. <span id="context-limit"></span> Clinical scoring is off. Audio is not saved locally.</p><button id="check-button" class="secondary" type="button">Test chart connection without AI</button><h3>Retrieval activity</h3><div id="activity" aria-live="polite"><div class="activity-empty">The agent’s searches and resource reads will appear here.</div></div><p id="run-id" class="small mono"></p><div id="model-exchanges"></div></details>
       </div>
-    </aside>
+    </dialog>
   </div>
   <footer class="page-footer"><span>Demo data · Not for patient care</span></footer>
 </main>
 <dialog id="chart-details-dialog"><div class="dialog-heading"><h2>Chart details</h2><button id="close-chart-details" class="quiet">Close</button></div><p class="small muted">This chart is read-only. Missing information is not a confirmed negative finding.</p><div id="snapshot-scope" class="notice scope-notice" hidden></div><div id="chart-provenance"></div><p class="small muted">Data format: FHIR R4</p></dialog>
-<dialog id="resource-dialog"><div class="dialog-heading"><h2 id="resource-title">FHIR resource</h2><button id="close-resource" class="quiet">Close</button></div><details id="projection"><summary>Compact search preview from the saved snapshot</summary><pre id="projection-text"></pre></details><pre id="resource-json"></pre></dialog>
+<dialog id="resource-dialog"><div class="dialog-heading"><h2 id="resource-title">FHIR resource</h2><button id="close-resource" class="quiet">Close</button></div><section id="source-content"></section><details id="projection"><summary>Compact search preview from the saved snapshot</summary><pre id="projection-text"></pre></details><details id="source-raw"><summary>FHIR resource</summary><pre id="resource-json"></pre></details></dialog>
 </body></html>

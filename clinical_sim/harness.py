@@ -1,5 +1,4 @@
 """Host-owned configuration and explicit consultation boundaries."""
-from collections import Counter
 from dataclasses import asdict, dataclass, replace
 import json
 import math
@@ -85,12 +84,18 @@ class Profile:
     presets: tuple = ()
     skills: tuple = ()
     model: str = ''
+    accounting: str = 'bytes'
+    memory: str = 'off'
 
     def __post_init__(self):
         if type(self.version) is not int or self.version != 1 or type(self.chart_index) is not bool or not isinstance(self.model, str):
             raise ValueError('Invalid consultation profile')
         if self.context_strategy not in ('legacy', 'reserve_final'):
             raise ValueError('Unknown context strategy')
+        if self.accounting not in ('bytes', 'usage'):
+            raise ValueError('Unknown context accounting')
+        if self.memory not in ('off', 'coverage', 'mask'):
+            raise ValueError('Unknown memory mode')
         ObservationRenderer(self.renderer)
         registry = self.registry()
         seen = set()
@@ -100,8 +105,13 @@ class Profile:
                 raise ValueError('Invalid skill or disabled requirement')
             seen.add(skill.name)
 
+    @property
+    def legacy_transcript(self):
+        return (self.renderer == 'raw_fhir' and self.context_strategy == 'legacy' and self.memory == 'off'
+                and self.tools == tuple(PRIMITIVES) and not (self.chart_index or self.presets or self.skills))
+
     def registry(self):
-        return ToolRegistry(self.tools, self.presets)
+        return ToolRegistry(self.tools, self.presets, legacy_transcript=self.legacy_transcript)
 
     def configure(self, config):
         return replace(config, model=self.model) if self.model else config
@@ -118,16 +128,37 @@ class Profile:
         return cls(**data)
 
     def messages(self, access, question):
-        messages = initial_messages(access, question, self.limits.actions, compact=self.renderer == 'compact')
-        if self.chart_index:
-            counts = Counter(r['resourceType'] for r in access.expected.values())
-            messages[1]['content'] = 'Snapshot resource counts ' + json.dumps(counts, sort_keys=True) + '\n' + messages[1]['content']
+        messages = initial_messages(access, question, self.limits.actions, compact=self.renderer == 'compact',
+                                    enabled=None if self.legacy_transcript else self.tools,
+                                    chart_index=self.chart_index)
+        if 'clinical_view' in self.tools:
+            messages[0]['content'] += (
+                '\nclinical_view gives the same source-linked directories as the clinician chart. '
+                'For presentation check triage and recorded reasons. Documentation is an index only. '
+                'Read a source before describing its contents. Administration events differ from orders. '
+                'Keep recorded event text distinct from FHIR status. Follow next_offset for more rows. '
+                'An empty view means no matching rows in this snapshot, not clinical absence.')
+        if self.renderer == 'clinical_list':
+            messages[0]['content'] += ('\nSearch pages include source-linked clinical lists. Cite the underlying '
+                                       'records and check their status, timing and qualifiers.')
+            if 'fhir_read' in self.tools:
+                messages[0]['content'] += ' Use fhir_read for the full record when details matter.'
+        if self.memory != 'off':
+            messages[0]['content'] += (
+                '\nCoverage headers describe only what was fetched for that query. Within this question, '
+                'repeat an exact request to recall its result for one retrieval attempt. Page links from '
+                'previous questions expire. Run a new search to continue those results.'
+            )
+            if self.memory == 'mask':
+                messages[0]['content'] += ' Masked content is unavailable as evidence until recalled.'
         for skill in self.skills:
             messages[0]['content'] += f'\n{skill.name} v{skill.version}\n{skill.instruction}'
         return messages
 
 
 class BudgetController:
+    basis = 'bytes'
+
     def __init__(self, limits, estimate=context_estimate, label='utf8_bytes_plus_1024_v1'):
         self.limits, self.estimate, self.label = limits, estimate, label
         self.started = time.monotonic()
@@ -138,6 +169,9 @@ class BudgetController:
         if seconds <= 0:
             raise InfrastructureError('Run exceeded wall-time limit')
         return seconds
+
+    def record_usage(self, usage):
+        """The fixed estimate deliberately ignores previous provider usage."""
 
     def size(self, messages, tools):
         return self.estimate(messages, tools) + max(self.limits.final_output, self.limits.retrieval_output)
@@ -157,10 +191,100 @@ class BudgetController:
         return None
 
     def reserve(self, messages, tools, log):
-        size = self.size(messages, tools)
+        return self._admit(self.size(messages, tools), log)
+
+    def reserve_wire(self, payload, estimate, log):
+        # Account for provider wrappers added after internal message estimation.
+        # Custom estimators may use a different unit and own that conversion.
+        size = len(json.dumps(payload, ensure_ascii=False).encode())
+        if self.estimate is context_estimate:
+            reserve = max(self.limits.final_output, self.limits.retrieval_output)
+            estimate = self._admit(max(estimate, size + 1024 + reserve), log)
+        return estimate, size
+
+    def _admit(self, size, log):
         if size > self.limits.context_max:
             raise OverflowError('Context budget exceeded. No history was truncated')
         if size > self.capacity:
             self.capacity = self.limits.context_max
-            log.emit('context_growth', capacity=self.capacity, estimated_context=size)
+            if log is not None:
+                log.emit('context_growth', capacity=self.capacity, estimated_context=size)
         return size
+
+
+def _encoded(value):
+    return json.dumps(value, ensure_ascii=False).encode()
+
+
+def _request_parts(payload):
+    """Freeze fields separately so replacing equal-length content still costs bytes.
+
+    Both API shapes append messages to a list. Include the JSON separators and
+    envelope fields, including provider instructions, tool schemas and wrappers.
+    """
+    parts = {}
+    for key, value in payload.items():
+        if key in ('messages', 'input') and isinstance(value, list):
+            for i, item in enumerate(value):
+                parts[key, i] = _encoded(item) + b', '
+            value = []
+        parts[key] = _encoded({key: value}) + b', '
+    return parts
+
+
+def _predict(tokens, previous, current, full_size):
+    changed = sum(len(value) for key, value in current.items() if previous.get(key) != value)
+    # After replacement (e.g. masking), start from the entire new request if
+    # tighter. For append-only growth never discount a measured input count.
+    if full_size < tokens + changed and any(current.get(k) != v for k, v in previous.items()):
+        return full_size, 'bytes'
+    return tokens + changed, 'provider_usage'
+
+
+class UsageBudgetController(BudgetController):
+    """Estimate one request ahead using the last confirmed provider input count.
+
+    Keep separate logical and prepared snapshots. The graph checks the former
+    before accepting a tool result, then checks the actual wire shape before
+    sending. Both include a framing allowance and reserve space for synthesis.
+    This remains an estimate across model templates and tokenizers.
+    """
+
+    def __init__(self, limits):
+        super().__init__(limits, self._estimate_input, 'provider_input_plus_changed_utf8_bytes_plus_1024_v1')
+        self._anchor = self._pending = None
+
+    def _estimate_input(self, messages, tools):
+        if self._anchor is None:
+            return context_estimate(messages, tools)
+        tokens, logical, _ = self._anchor
+        current = _request_parts(dict(messages=messages, tools=tools))
+        size, _ = _predict(tokens, logical, current, len(_encoded(dict(messages=messages, tools=tools))))
+        return size + 1024
+
+    def reserve(self, messages, tools, log):
+        self._pending = None
+        self._logical = _request_parts(dict(messages=messages, tools=tools))
+        return super().reserve(messages, tools, log)
+
+    def reserve_wire(self, payload, estimate, log):
+        wire = _request_parts(payload)
+        size = len(_encoded(payload))
+        self.basis = 'bytes'
+        predicted = size
+        if self._anchor is not None:
+            tokens, _, previous = self._anchor
+            predicted, self.basis = _predict(tokens, previous, wire, size)
+        reserve = max(self.limits.final_output, self.limits.retrieval_output)
+        admitted = self._admit(max(estimate, predicted + 1024 + reserve), log)
+        self._pending = self._logical, wire
+        return admitted, size
+
+    def record_usage(self, usage):
+        pending, self._pending = self._pending, None
+        self._anchor = None
+        if pending is None or not isinstance(usage, dict):
+            return
+        tokens = usage.get('input_tokens', usage.get('prompt_tokens'))
+        if type(tokens) is int and tokens > 0:
+            self._anchor = (tokens, *pending)

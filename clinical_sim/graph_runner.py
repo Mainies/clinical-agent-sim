@@ -11,13 +11,17 @@ from langgraph.graph import StateGraph, START, END
 from langsmith import tracing_context
 
 from dataclasses import asdict
-from .agent import ChatModel
+from .agent import ChatModel, presenting_evidence
+from .provenance import record_ids
 from .capabilities import FINISH
 from .events import matched_actions, outputs
 from .evidence import digest, fingerprint, resources
 from .harness import (AgentPolicy, BudgetController, ChartGateway, Limits, ModelProvider,
                       Profile, RunRecorder, SerialPolicy, ToolExecutor)
 from .rendering import ObservationRenderer
+from .working_memory import WorkingMemory
+from .review_access import index_for
+from .view_access import membership
 from .fhir_access import InfrastructureError, ToolInputError
 from .mcp_client import chart_session
 
@@ -77,7 +81,12 @@ class ConsultationEngine:
 async def _run(engine, access, config, question, log, model):
     profile = engine.profile
     limits = profile.limits
-    budget = engine.budget(limits)
+    if profile.accounting == 'usage' and engine.budget is BudgetController:
+        from .harness import UsageBudgetController
+        budget = UsageBudgetController(limits)
+    else:
+        budget = engine.budget(limits)
+    memory = WorkingMemory() if profile.memory != 'off' else None
     remaining = budget.remaining
     max_actions = limits.actions
     registry = profile.registry()
@@ -86,11 +95,25 @@ async def _run(engine, access, config, question, log, model):
     tool_transport = engine.transport
     state = ConsultationState(messages=profile.messages(access, question), turn=0, actions=0, model_calls=0,
                               pending_call=None, answer=None, route='model', stop_reason='direct_answer')
-    log.emit('started', mode='agent', model=config.public(), question=question,
+    opening = state['messages'][1]['content']
+    presentation, ref = presenting_evidence(access)
+    initial = []
+    if ref and ('Presenting statement from chart: ' + presentation) in opening.removesuffix(question):
+        initial = record_ids(resources({'fhir': access.expected[ref]}))
+    versions = {key: r.get('meta', {}).get('versionId') for key, r in access.expected.items()}
+    operations = {entry['operation'] for entry in registry.entries.values()}
+    view_index = membership(list(access.expected.values())) if 'clinical_view' in operations else None
+    if 'chart_review' in operations:
+        view_index = dict(view_index or {}, chart_review=index_for(list(access.expected.values())))
+    log.emit('started', mode='agent', context_receipts=1, snapshot_versions=versions,
+             view_index=view_index, view_base=access.base if view_index is not None else None, initial_records=initial,
+             opening_sha256=digest(opening), instructions_sha256=digest(state['messages'][0]['content']),
+             profile_sha256=fingerprint(asdict(profile)), tools_sha256=fingerprint(registry.entries), model=config.public(), question=question,
              patient=access.patient_ref, runtime='langgraph', tool_transport='mcp-' + tool_transport,
              profile=asdict(profile), capabilities=registry.entries, policy_version=engine.policy.version,
-             renderer_version=renderer.version, provider=type(model).__name__,
-             prompt_version='consultation-1', scope=access.snapshot_info,
+             renderer_version=renderer.version, builtin_renderer=type(renderer) is ObservationRenderer,
+             provider=type(model).__name__,
+             prompt_version='consultation-2', scope=access.snapshot_info,
              runtime_versions={name: version(name) for name in ('langgraph', 'mcp')},
              snapshot_sha256=hashlib.sha256(json.dumps(access.expected, sort_keys=True).encode()).hexdigest(),
              budgets={**asdict(limits), 'context_accounting': budget.label})
@@ -120,8 +143,7 @@ async def _run(engine, access, config, question, log, model):
                 raise InvalidDecision('Expected an assistant decision')
             return decision
 
-        async def request(s, messages, tools, final):
-            estimate = budget.reserve(messages, tools, log)
+        def prepare(messages, tools, final):
             payload = {'model': config.model, 'messages': copy.deepcopy(messages),
                        config.token_parameter: limits.final_output if final else limits.retrieval_output}
             if not final:
@@ -130,31 +152,62 @@ async def _run(engine, access, config, question, log, model):
                 payload['reasoning_effort'] = config.reasoning_effort
             if hasattr(model, 'prepare'):
                 payload = model.prepare(payload)
+            return payload
+
+        def fits(messages, tools, final):
+            # Preview the same wire envelope without consuming a call, changing
+            # the active usage anchor, or emitting speculative growth events.
+            preview = copy.copy(budget)
+            try:
+                estimate = preview.reserve(messages, tools, None)
+                preview.reserve_wire(prepare(messages, tools, final), estimate, None)
+                return True
+            except OverflowError:
+                return False
+
+        async def request(s, messages, tools, final):
+            estimate = budget.reserve(messages, tools, log)
+            payload = prepare(messages, tools, final)
+            estimate, wire_bytes = budget.reserve_wire(payload, estimate, log)
             timeout = remaining()
             s['model_calls'] += 1
             link = dict(turn=s['turn'], call=s['model_calls'], final=final)
             included = matched_actions(payload, observations)
-            log.emit('model_request', **link, estimated_context=estimate, payload=payload,
+            log.emit('model_request', **link, accounting_basis=getattr(budget, 'basis', budget.label),
+                     estimated_context=estimate, wire_bytes=wire_bytes, payload=payload,
                      payload_sha256=fingerprint(payload), observation_actions=included)
             try:
                 response = await asyncio.to_thread(model.complete, payload, timeout=timeout)
             except (Exception, asyncio.CancelledError) as error:
                 log.emit('model_failure', **link, error_type=type(error).__name__)
                 raise
+            if hasattr(budget, 'record_usage'):
+                budget.record_usage(response.get('usage') if isinstance(response, dict) else None)
             log.emit('model_response', **link, response=response,
                      usage=response.get('usage') if isinstance(response, dict) else None,
                      observation_actions=included,
                      delivered_tool_calls=[identity for identity, _ in outputs(payload)])
             remaining()
             try:
+                if response.get('model', config.model) != config.model:
+                    raise InvalidDecision('Provider returned a different model identity')
+                if len(response['choices']) != 1:
+                    raise InvalidDecision('Expected one provider choice')
                 choice = response['choices'][0]
                 if not isinstance(choice, dict) or 'message' not in choice:
                     raise InvalidDecision('Missing assistant message')
-            except (KeyError, IndexError, TypeError) as error:
+            except (KeyError, IndexError, TypeError, AttributeError) as error:
                 raise InvalidDecision('Malformed model response') from error
             if choice.get('finish_reason') == 'length':
                 raise OverflowError('Model response reached its output limit; incomplete output is not graded')
-            return choice['message']
+            message = choice['message']
+            if not isinstance(message, dict) or message.get('refusal'):
+                raise InvalidDecision('Provider refused or returned an invalid message')
+            expected = 'tool_calls' if message.get('tool_calls') else 'stop'
+            # Scripted policies can omit provider-specific metadata.
+            if ('finish_reason' in choice or isinstance(model, ChatModel)) and choice.get('finish_reason') != expected:
+                raise InvalidDecision('Provider did not complete the expected response type')
+            return message
 
         def accept_answer(s, message):
             if message.get('tool_calls') or not isinstance(message.get('content'), str) or not message['content'].strip():
@@ -200,13 +253,16 @@ async def _run(engine, access, config, question, log, model):
             operation = registry.entries.get(name, {}).get('operation', name)
             log.emit('tool_attempt', **link, operation=operation, raw_arguments=call['function']['arguments'],
                      remaining_actions=max_actions-s['actions'])
+            cached = None
             audit_start = len(chart.audit)
             try:
                 try:
                     arguments = json.loads(call['function']['arguments'])
                 except ValueError as error:
                     raise ToolInputError('Malformed tool arguments') from error
-                result = await chart.execute(name, arguments, timeout=min(20, remaining()))
+                cached = memory.lookup(name, arguments) if memory else None
+                result = (cached.result if cached else
+                          await chart.execute(name, arguments, timeout=min(20, remaining())))
             except ToolInputError as error:
                 arguments = call['function']['arguments']
                 result = {'tool_error': str(error)}
@@ -215,23 +271,53 @@ async def _run(engine, access, config, question, log, model):
                 raise
             outcome = ('input_error' if 'tool_error' in result else
                        'http_error' if result.get('http_status') != 200 else 'success')
+            index = resources(result)
+            header = memory.remember(s['actions'], name, arguments, result) if memory and outcome == 'success' else ''
             log.emit('tool_result', **link, arguments=arguments, outcome=outcome,
-                     resources=resources(result), result=result, http=chart.audit[audit_start:])
+                     recalled_from=cached.action if cached else None, coverage=header,
+                     resources=index, result=result, http=chart.audit[audit_start:])
             remaining()
             try:
-                content = renderer.render(operation, result)
+                if hasattr(renderer, 'project'):
+                    content, represented = renderer.project(operation, result, index)
+                else:
+                    content, represented = renderer.render(operation, result), None
+                allowed = record_ids(index)
+                if represented is not None and (not isinstance(represented, list) or
+                                                 any(row not in allowed for row in represented)):
+                    raise ValueError('Renderer reported evidence outside the tool result')
             except Exception as error:
                 raise InfrastructureError('Chart observation rendering failed') from error
+            if header:
+                content = header + '\n' + content
             observation = {'role': 'tool', 'tool_call_id': call['id'], 'content': content}
             proposed = s['messages'] + [observation]
-            reason = budget.after_observation(proposed, available_tools, FINAL, s['actions'], profile.context_strategy)
+
+            def decide(messages):
+                # Only built-in, pure adapters can be previewed. Custom providers
+                # still get the dispatch-time wire check.
+                if (profile.context_strategy == 'legacy' or type(engine.policy) is not SerialPolicy
+                        or type(model) is not ChatModel):
+                    return budget.after_observation(messages, available_tools, FINAL, s['actions'], profile.context_strategy)
+                if not fits(messages + [FINAL], [], True):
+                    return 'observation_withheld'
+                if s['actions'] >= max_actions:
+                    return 'action_limit'
+                return None if fits(messages, available_tools, False) else 'context_limit'
+
+            masked = []
+            if profile.memory == 'mask':
+                proposed, reason, masked = memory.fit(proposed, s['actions'], decide)
+            else:
+                reason = decide(proposed)
             withheld = reason == 'observation_withheld'
             if withheld:
                 observation['content'] = 'Response withheld because it exceeds the context budget. No partial clinical content was delivered. Finalize with this limitation.'
                 log.emit('context_response_withheld', action=s['actions'])
             text_hash = digest(observation['content'])
             observations[s['actions']] = (call['id'], text_hash)
-            log.emit('observation', **link, withheld=withheld, observation=observation,
+            log.emit('observation', **link, withheld=withheld, masked_actions=masked, observation=observation,
+                     represented=[] if withheld or outcome != 'success' else represented,
                      content_sha256=text_hash, content_bytes=len(observation['content'].encode()),
                      next_step='final' if reason else 'model', reason=reason)
             return {**s, 'messages': proposed, 'pending_call': None,

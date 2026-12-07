@@ -3,6 +3,14 @@ import base64
 import copy
 import json
 
+from .provenance import record_ids
+
+_LOCAL = 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/'
+_TIMED_FIELDS = {
+    'source-pointer': 'valueString', 'source-row': 'valueString', 'time-assurance': 'valueString',
+    'observed-hour': 'valueDecimal', 'available-hour': 'valueDecimal',
+}
+
 
 def dense(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
@@ -63,15 +71,81 @@ def resource_text(original):
     return '\n'.join(lines)
 
 
+def clinical_row(resource):
+    """Shorten known local timing extensions. Preserve all clinical fields and the source row.
+
+    Return None for unfamiliar shapes so callers can display the ordinary compact record.
+    In particular, an administration timestamp says nothing about whether a dose was given.
+    """
+    if (resource.get('resourceType') not in ('Observation', 'MedicationAdministration')
+            or not resource.get('id') or 'modifierExtension' in resource):
+        return None
+    fields = {}
+    for ext in resource.get('extension', []):
+        url = ext.get('url', '')
+        key = url.removeprefix(_LOCAL)
+        value_key = _TIMED_FIELDS.get(key)
+        if (not url.startswith(_LOCAL) or key in fields or value_key is None
+                or set(ext) != {'url', value_key}):
+            return None
+        fields[key] = ext[value_key]
+    if not {'source-row', 'time-assurance', 'observed-hour'} <= fields.keys():
+        return None
+
+    # Keep the original JSON verbatim, including nulls, precision and free text.
+    # Avoid parsing an embedded row as authoritative FHIR or reinterpreting its units.
+    source = fields.pop('source-row')
+    if not isinstance(source, str) or '\n' in source or '\r' in source:
+        return None
+    try:
+        if not isinstance(json.loads(source), dict):
+            return None
+    except ValueError:
+        return None
+
+    row = dict(resource)
+    ref = row.pop('resourceType') + '/' + row.pop('id')
+    del row['extension']
+    # Only omit a plain patient link in this already patient-scoped view.
+    if set(row.get('subject', {})) == {'reference'} and row['subject']['reference'].startswith('Patient/'):
+        del row['subject']
+    period = row.get('effectivePeriod')
+    if period == {'extension': [{'url': _LOCAL + 'observed-hour', 'valueDecimal': fields['observed-hour']}]}:
+        del row['effectivePeriod']  # Same relative event clock, with no additional period information.
+    # Put the recorded event or measurement ahead of server and coding metadata.
+    # Keep structured values intact, especially comparators, units and missing reasons.
+    primary = ('medicationCodeableConcept', 'medicationReference', 'code', 'status',
+               'valueQuantity', 'valueString', 'dataAbsentReason', 'interpretation',
+               'referenceRange', 'dosage', 'note', 'component')
+    lines = [f'[{ref}]']
+    lines.extend(key + ' ' + dense(row.pop(key)) for key in primary if key in row)
+    lines.extend(['Timing and source ' + dense(fields), 'Source row ' + source])
+    if row:
+        lines.append('Other fields ' + dense(row))
+    return '\n'.join(lines)
+
+
 class ObservationRenderer:
     version = '1'
 
     def __init__(self, mode):
-        if mode not in ('raw_fhir', 'compact'):
+        if mode not in ('raw_fhir', 'compact', 'clinical_list'):
             raise ValueError('Unknown renderer')
         self.mode = mode
 
+    def project(self, operation, result, index):
+        """A custom renderer can override this to declare its exact represented subset."""
+        content = self.render(operation, result)
+        represented = record_ids(index) if type(self).render is ObservationRenderer.render else None
+        return content, represented
+
     def render(self, operation, result):
+        if 'view' in result:
+            page = result['view']
+            lines = [dense({k: v for k, v in page.items() if k != 'rows'})]
+            for row in page['rows']:
+                lines.append('[' + row['ref'] + '] ' + dense({k: v for k, v in row.items() if k != 'ref'}))
+            return '\n'.join(lines)
         if self.mode == 'raw_fhir' or operation == 'fhir_read' or 'fhir' not in result:
             return json.dumps(result, ensure_ascii=False)
         body = result['fhir']
@@ -80,6 +154,7 @@ class ObservationRenderer:
         page = {k: v for k, v in body.items() if k not in ('entry', 'id', 'meta', 'link')}
         page['link'] = [link for link in body.get('link', []) if link.get('relation') != 'self']
         lines = ['Search page ' + dense(page)]
+        explained = False
         for entry in body.get('entry', []):
             metadata = {k: v for k, v in entry.items() if k not in ('resource', 'fullUrl')}
             # Preserve URNs because other resources may use them as references.
@@ -88,5 +163,12 @@ class ObservationRenderer:
             if metadata:
                 lines.append('Entry ' + dense(metadata))
             if 'resource' in entry:
-                lines.append(resource_text(entry['resource']))
+                record = entry['resource']
+                row = clinical_row(record) if self.mode == 'clinical_list' else None
+                if row is not None and not explained:
+                    lines.append('Clinical list. Local hour offsets are relative to admission. '
+                                 'Check timing assurance and original event wording. A medication event '
+                                 'alone does not confirm a dose. For full FHIR use fhir_read if enabled.')
+                    explained = True
+                lines.append(row if row is not None else resource_text(record))
         return '\n'.join(lines)

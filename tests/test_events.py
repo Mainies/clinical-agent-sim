@@ -115,9 +115,37 @@ class EventTests(unittest.TestCase):
         for events in (self.events[:-1], self.events[1:], self.events+self.events[-1:]):
             with self.assertRaises(TraceError):
                 review(events)
-        for kind,key,value in [('tool_result','run_id','other'), ('observation','content_sha256','wrong'),
+        for kind,key,value in [('started','opening_sha256','wrong'), ('started','instructions_sha256','wrong'),
+                               ('tool_attempt','operation','altered'), ('tool_result','arguments',{}),
+                               ('policy_decision','decision',{}), ('tool_result','run_id','other'), ('observation','content_sha256','wrong'),
                                ('model_request','payload',{}), ('model_response','observation_actions',[9])]:
             events = copy.deepcopy(self.events)
             next(e for e in events if e['kind']==kind)[key] = value
             with self.assertRaises(TraceError):
                 review(events)
+
+    def test_retrieval_is_distinct_from_chart_membership(self):
+        ref = next(k for k in self.f.access().expected if k.startswith('Observation/'))
+        patient = self.f.access().patient_ref
+        self.consult(FakeModel([self.search, answer(f'[{ref}] [{patient}] [Observation/missing]')]))
+        citations = self.events[-1]['result']['citations']
+        self.assertEqual(citations, {ref: 'retrieved', patient: 'chart_only', 'Observation/missing': 'unresolved'})
+
+    def test_provider_expansion_is_charged_before_dispatch(self):
+        model = FakeModel([])
+        model.prepare = lambda payload: dict(payload, extra='x' * 70000)
+        result = self.consult(model)
+        self.assertEqual(result['model_calls'], 0)
+        self.assertFalse(model.requests)
+
+    def test_opaque_renderer_cannot_claim_entire_search(self):
+        from clinical_sim.rendering import ObservationRenderer
+
+        class CountOnly(ObservationRenderer):
+            def render(self, operation, result):
+                return 'Search complete'
+
+        ref = next(k for k in self.f.access().expected if k.startswith('Observation/'))
+        summary = self.consult(FakeModel([self.search, answer(f'[{ref}]')]), renderer=CountOnly)
+        self.assertFalse(summary['actions'][0]['evidence_in_request'])
+        self.assertEqual(self.events[-1]['result']['citations'][ref], 'unknown')

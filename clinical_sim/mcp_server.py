@@ -4,21 +4,21 @@ Run configuration comes from the trusted host, never from model tool arguments.
 No model credentials, private reference files or general filesystem tools.
 """
 import argparse
+import asyncio
 import json
 from pathlib import Path
 import threading
 import time
 
-from mcp.server.mcpserver import MCPServer
-from mcp_types import ToolAnnotations
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+from mcp_types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
 
-import inspect
-from .capabilities import ToolRegistry
+from .capabilities import ToolRegistry, envelope
 from .fhir_access import FhirAccess, InfrastructureError, ToolInputError
 
 
 def build_server(access, max_actions=8, wall_seconds=180, audit_path=None, registry=None):
-    server = MCPServer('clinical-chart', version='1.0.0', log_level='ERROR')
     lock = threading.Lock()
     deadline = time.monotonic() + wall_seconds
     attempts = 0
@@ -48,22 +48,27 @@ def build_server(access, max_actions=8, wall_seconds=180, audit_path=None, regis
                         for event in access.audit[start:]:
                             output.write(json.dumps(event) + '\n')
 
-    def expose(name, entry):
-        # MCP derives its wire schema from the signature. Only the two supported
-        # argument shapes are needed for the scoped primitives and their presets.
-        def invoke(**kwargs) -> dict[str, object]:
-            return execute(name, kwargs)
-        invoke.__name__ = name
-        types = {'string': str, 'object': dict[str, str]}
-        invoke.__signature__ = inspect.Signature([
-            inspect.Parameter(key, inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=types[prop['type']])
-            for key, prop in entry['input_schema']['properties'].items()
-        ], return_annotation=dict[str, object])
-        server.tool(description=entry['description'], annotations=annotations, structured_output=True)(invoke)
+    # Publish the registry directly. Inferring schemas from Python signatures
+    # loses the resource enum and permits arguments the gateway would reject.
+    tools = {name: Tool(name=name, description=entry['description'],
+                        input_schema=entry['input_schema'], output_schema=envelope(entry), annotations=annotations)
+             for name, entry in registry.entries.items()}
 
-    for name, entry in registry.entries.items():
-        expose(name, entry)
-    return server
+    async def list_tools(ctx, params):
+        return ListToolsResult(tools=list(tools.values()))
+
+    async def call_tool(ctx, params):
+        body = execute(params.name, params.arguments or {})
+        return CallToolResult(structured_content=body,
+                              content=[TextContent(type='text', text=json.dumps(body, ensure_ascii=False))])
+
+    return Server('clinical-chart', version='1.1.0', on_list_tools=list_tools, on_call_tool=call_tool,
+                  get_tool_input_schema=lambda name: tools[name].input_schema if name in tools else None)
+
+
+async def run_stdio(server):
+    async with stdio_server() as (reader, writer):
+        await server.run(reader, writer, server.create_initialization_options())
 
 
 def main():
@@ -75,8 +80,9 @@ def main():
     args = parser.parse_args()
     packet = json.loads(args.packet.read_text())
     access = FhirAccess(packet['bundle'], args.fhir_base, snapshot_info=packet['snapshot_info'])
-    build_server(access, args.max_actions, args.wall_seconds,
-                 args.packet.with_name('mcp-http.jsonl'), ToolRegistry.restore(packet['registry'])).run(transport='stdio')
+    server = build_server(access, args.max_actions, args.wall_seconds,
+                          args.packet.with_name('mcp-http.jsonl'), ToolRegistry.restore(packet['registry']))
+    asyncio.run(run_stdio(server))
 
 
 if __name__ == '__main__':

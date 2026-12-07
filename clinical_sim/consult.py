@@ -20,7 +20,7 @@ def main(argv=None, *, engine_factory=ConsultationEngine):
     args = parser.parse_args(argv)
     if not args.question.strip():
         parser.error('A question is required')
-    profile = Profile.load(args.profile) if args.profile else Profile(renderer='compact')
+    profile = Profile.load(args.profile or Path(__file__).resolve().parents[1] / 'config/compact.json')
     if args.medgemma:
         from . import medgemma
         if profile.model and profile.model != medgemma.MODEL:

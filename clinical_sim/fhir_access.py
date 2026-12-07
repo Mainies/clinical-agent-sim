@@ -92,6 +92,19 @@ def decoded_attachments(body):
     return decoded
 
 
+def safe_outcome(body):
+    """Keep machine-readable FHIR issues without unscoped diagnostics or narratives."""
+    issues = []
+    for issue in body.get('issue', []):
+        severity = issue.get('severity')
+        code = issue.get('code')
+        issues.append({
+            'severity': severity if severity in ('fatal', 'error', 'warning', 'information') else 'error',
+            'code': code if isinstance(code, str) and re.fullmatch('[a-z-]{1,48}', code) else 'processing',
+        })
+    return {'resourceType': 'OperationOutcome', 'issue': issues}
+
+
 class FhirAccess:
     def __init__(self, bundle, base="http://127.0.0.1:8088/fhir", transport=get_json, snapshot_info=None):
         if isinstance(bundle, (str, Path)):
@@ -128,6 +141,8 @@ class FhirAccess:
         self.page_types = {}
         self.seen = set()
         self.audit = []
+        self.view_index = None
+        self.review_index = None
 
     def _validate_resource(self, resource):
         relative = f"{resource.get('resourceType')}/{resource.get('id')}"
@@ -138,11 +153,16 @@ class FhirAccess:
         for key, value in self.expected[relative].items():
             if not field_matches(key, value, resource.get(key)):
                 raise InfrastructureError("FHIR resource differs from the fixed snapshot")
-        self.seen.add(relative)
 
     def execute(self, name, arguments, timeout=20):
         if not isinstance(arguments, dict):
             raise ToolInputError("Tool arguments must be an object")
+        if name == 'chart_review':
+            from .review_access import read_page
+            return read_page(self, arguments, timeout)
+        if name == 'clinical_view':
+            from .view_access import read_page
+            return read_page(self, arguments, timeout)
         expected_read, search_type = None, None
         if name == "fhir_capabilities":
             if arguments:
@@ -187,7 +207,10 @@ class FhirAccess:
         else:
             raise ToolInputError("Unknown tool")
         status, body = self.transport(url, timeout=timeout)
-        self.audit.append({"method": "GET", "url": url, "status": status, "body": copy.deepcopy(body)})
+        # Never persist an unvalidated body, even on the private MCP failure path.
+        receipt = {"method": "GET", "url": url, "status": status}
+        self.audit.append(receipt)
+        page_ids, next_links = set(), set()
         if not isinstance(body, dict):
             raise InfrastructureError('FHIR server returned a non-resource JSON value')
         if status >= 500 or status in (401, 403, 408, 429):
@@ -201,11 +224,11 @@ class FhirAccess:
             elif search_type is not None:
                 if body.get('resourceType') != 'Bundle' or body.get("type") != "searchset":
                     raise InfrastructureError("Expected a search Bundle")
-                page_ids = set()
                 for entry in body.get("entry", []):
                     if entry.get("resource", {}).get("resourceType") == "OperationOutcome":
                         if any(i.get('severity') in ('error','fatal') for i in entry['resource'].get('issue',[])):
                             raise InfrastructureError('FHIR search reported an error; results may be incomplete')
+                        entry['resource'] = safe_outcome(entry['resource'])
                         continue
                     resource = entry.get('resource', {})
                     if resource.get('resourceType') != search_type:
@@ -222,15 +245,23 @@ class FhirAccess:
                         if (target.scheme, target.netloc, target.path) != (origin.scheme, origin.netloc, origin.path) and not (
                             (target.scheme, target.netloc) == (origin.scheme, origin.netloc) and target.path.startswith(origin.path + "/")):
                             raise InfrastructureError("Server pagination left the authorized FHIR base")
-                        self.next_links.add(link["url"])
-                        self.page_types[link['url']] = search_type
+                        next_links.add(link['url'])
             else:
                 if f"{body.get('resourceType')}/{body.get('id')}" != expected_read:
                     raise InfrastructureError('Read returned a different resource from the one requested')
                 self._validate_resource(body)
         elif body.get("resourceType") != "OperationOutcome":
             raise InfrastructureError("FHIR error response is not an OperationOutcome")
-        return {"http_status": status, "fhir": body, "decoded_attachments": decoded_attachments(body)}
+        if status != 200:
+            body = safe_outcome(body)
+        attachments = decoded_attachments(body)
+        self.seen.update(page_ids)
+        if expected_read:
+            self.seen.add(expected_read)
+        self.next_links.update(next_links)
+        self.page_types.update(dict.fromkeys(next_links, search_type))
+        receipt['body'] = copy.deepcopy(body)
+        return {"http_status": status, "fhir": body, "decoded_attachments": attachments}
 
     def chart(self):
         """Human viewer retrieval is separate from candidate observations."""

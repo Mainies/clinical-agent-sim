@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "model": "",
+  "policy": "serial",
+  "renderer": "clinical_list",
+  "context_strategy": "reserve_final",
+  "chart_index": true,
+  "tools": [
+    "fhir_capabilities",
+    "fhir_search",
+    "fhir_read",
+    "fhir_next_page",
+    "clinical_view",
+    "chart_review"
+  ],
+  "presets": [],
+  "skills": [
+    {
+      "name": "clinical_consultation",
+      "version": "2",
+      "instruction": "You advise the clinician caring for the selected patient. Answer the immediate decision briefly. For inpatient infection prevention, focus on ward precautions. Omit community exposure and discharge advice unless explicitly requested. Separate routine PPE for a task from formal transmission-based isolation. Distinguish a recommendation from an order. On a follow-up use the supplied source results; prior answers alone are unverified. If those results suffice, answer directly. Search only when a specific missing patient fact could change your answer. A recommendation alone does not require checking existing orders. For an order-status question, look for applicable documentation if needed; medication records do not establish nonmedication orders. If order coverage is incomplete, say what is unknown. Cite patient facts only with real retrieved resource IDs. Describe empty searches in words. General clinical advice is not chart evidence. Never imply you checked an unavailable guideline or local policy."
+    },
+    {
+      "name": "chart_navigation",
+      "version": "1",
+      "requires": [
+        "chart_review"
+      ],
+      "instruction": "For a handover, find the latest dated documents, read the relevant bodies and check current results and administrations. Distinguish what is missing from what you have not inspected. For medication questions compare orders with linked events, including route, explicit omissions and unlinked records. A missing link does not establish non-administration. For trends compare like measurements, units and time bases. Use chart_review when helpful. Check page coverage before making exhaustive claims. Cite the underlying records."
+    }
+  ],
+  "limits": {
+    "actions": 8,
+    "retrieval_output": 512,
+    "final_output": 1024,
+    "wall_seconds": 180,
+    "context_initial": 32768,
+    "context_max": 65536
+  },
+  "accounting": "usage",
+  "memory": "mask"
+}

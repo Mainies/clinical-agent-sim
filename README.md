@@ -1,5 +1,7 @@
 # Clinical Agent Simulator
 
+[Build a local MIMIC cohort and reusable EHR questions without a model](docs/MIMIC_PIPELINE.md).
+
 This repository contains the simulator, benchmark launchers and synthetic tests. The chart counts and local server results below describe the development workspace. A fresh clone contains no patient datasets, prepared charts, model weights or private grading material.
 
 ## GB10 quick start
@@ -90,5 +92,5 @@ search renderer. See the [FHIR mapping guide](docs/FHIR_IMPLEMENTATION.md) and
 
 This is a separate Git repository, not a SEAL-ID worktree. The copied datasets
 are local, Git-ignored snapshots; the original SEAL-ID inputs are untouched.
-There is no configured remote or publication. Clinical data must not be committed
+Clinical data must not be committed
 or uploaded by default.

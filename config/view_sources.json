@@ -1,0 +1,42 @@
+{
+  "fhir-agentbench/bbb42909a5a7eb907d1cd91f72a560729e7037ea/LICENSE": {
+    "url": "https://raw.githubusercontent.com/glee4810/FHIR-AgentBench/bbb42909a5a7eb907d1cd91f72a560729e7037ea/LICENSE",
+    "sha256": "7e7170e3cebf88a9f60c7b8421418323c09304da1af4d5e90f4da1dc1c8a2661"
+  },
+  "fhir-agentbench/bbb42909a5a7eb907d1cd91f72a560729e7037ea/README.md": {
+    "url": "https://raw.githubusercontent.com/glee4810/FHIR-AgentBench/bbb42909a5a7eb907d1cd91f72a560729e7037ea/README.md",
+    "sha256": "79feb6dfb47b138448a77e5a65d079fe62b76ba2f3296d7fabb4e5fb9f1e995e"
+  },
+  "fhir-agentbench/bbb42909a5a7eb907d1cd91f72a560729e7037ea/final_dataset/questions_answers_sql_fhir.csv": {
+    "url": "https://raw.githubusercontent.com/glee4810/FHIR-AgentBench/bbb42909a5a7eb907d1cd91f72a560729e7037ea/final_dataset/questions_answers_sql_fhir.csv",
+    "sha256": "e2045692fef7f5f4f77496935160f5fc727e162d213e94feed61401948e512a0"
+  },
+  "mimic-iv-fhir-demo/2.1.0/LICENSE.txt": {
+    "url": "https://physionet.org/files/mimic-iv-fhir-demo/2.1.0/LICENSE.txt",
+    "sha256": "bcdfcd4f31c790e30fb645dc36414907172405897adff329ad379eed85d12017"
+  },
+  "mimic-iv-fhir-demo/2.1.0/README_DEMO.md": {
+    "url": "https://physionet.org/files/mimic-iv-fhir-demo/2.1.0/README_DEMO.md",
+    "sha256": "55008b9d964fbbe57ac4beea98a5e99b7483b63c17509d57235c1d0afa7de537"
+  },
+  "mimic-iv-fhir-demo/2.1.0/fhir/MimicMedicationAdministration.ndjson.gz": {
+    "url": "https://physionet.org/files/mimic-iv-fhir-demo/2.1.0/fhir/MimicMedicationAdministration.ndjson.gz",
+    "sha256": "79c5e5a25c307a23883b6fadc6fcd2b082f7e1e1a2244ffcbce2fd7436a207c9"
+  },
+  "mimic-iv-fhir-demo/2.1.0/fhir/MimicObservationED.ndjson.gz": {
+    "url": "https://physionet.org/files/mimic-iv-fhir-demo/2.1.0/fhir/MimicObservationED.ndjson.gz",
+    "sha256": "fb5bfc78fa8022e538f33d65f0aa1235f607e4c73ead8c1fad8de07f354f3f22"
+  },
+  "mimic-iv-fhir-demo/2.1.0/fhir/MimicEncounterED.ndjson.gz": {
+    "url": "https://physionet.org/files/mimic-iv-fhir-demo/2.1.0/fhir/MimicEncounterED.ndjson.gz",
+    "sha256": "4652aad7121ee1e5cdcc559017518437611d16a4b021e91d540796ad96c270dc"
+  },
+  "mimic-iv-fhir-demo/2.1.0/fhir/MimicPatient.ndjson.gz": {
+    "url": "https://physionet.org/files/mimic-iv-fhir-demo/2.1.0/fhir/MimicPatient.ndjson.gz",
+    "sha256": "f64c61f64aaed317ddb013276515deaf9ca69815d5c0d70ca372f2a75284ce16"
+  },
+  "mimic-iv-fhir-demo/2.1.0/fhir/MimicEncounter.ndjson.gz": {
+    "url": "https://physionet.org/files/mimic-iv-fhir-demo/2.1.0/fhir/MimicEncounter.ndjson.gz",
+    "sha256": "01d3583e4c8b9fbfde87baa8a6cf1cc6bf53c1db45c0b64120fcb80c34e6b17b"
+  }
+}

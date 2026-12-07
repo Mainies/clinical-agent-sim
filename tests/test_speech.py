@@ -43,6 +43,11 @@ class SpeechHttpTests(unittest.TestCase):
                 self.assertEqual(status,403);mock.assert_not_called()
                 headers={'Content-Type':'audio/webm','X-Clinical-Workspace':'1'}
                 status,body=post(headers);self.assertEqual(status,200);self.assertEqual(body['text'],'A synthetic question')
+                from clinical_sim.agent import ModelConfig
+                f.workspace.config = ModelConfig(base_url='http://127.0.0.1:8014/v1', api_key='local-only')
+                status,_=post(headers)
+                self.assertEqual(status,400)
+                self.assertEqual(mock.call_count,1)
                 self.assertFalse(f.workspace.runs)
                 self.assertEqual(mock.call_args.args,(b'synthetic-audio','audio/webm','synthetic-key'))
                 status,_=post({**headers,'Origin':'https://outside.example'})

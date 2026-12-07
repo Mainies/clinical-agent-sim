@@ -1,5 +1,6 @@
 """Synthetic contract tests. No clinical records or hosted model required."""
 import base64
+from dataclasses import replace
 import contextlib
 import io
 import json
@@ -34,8 +35,13 @@ class HarnessTests(unittest.TestCase):
 
     def test_profiles_and_permissions(self):
         root = Path(__file__).resolve().parents[1]
-        for mode in ('raw_fhir', 'compact'):
-            self.assertEqual(Profile.load(root / 'config' / (mode + '.json')), Profile(renderer=mode, context_strategy='legacy' if mode == 'raw_fhir' else 'reserve_final'))
+        raw = Profile.load(root / 'config/raw_fhir.json')
+        self.assertEqual(raw, Profile(renderer='raw_fhir', context_strategy='legacy'))
+        compact = Profile.load(root / 'config/compact.json')
+        self.assertEqual(replace(compact, skills=()), Profile(renderer='compact', chart_index=True))
+        self.assertEqual([(s.name, s.version, s.requires) for s in compact.skills],
+                         [('clinical_consultation', '2', ())])
+        self.assertIn(compact.skills[0].instruction, compact.messages(self.f.access(), 'Question')[0]['content'])
         with self.assertRaises(ValueError):
             Profile(tools=('fhir_read',), skills=(Skill('test', '1', 'Example', ('fhir_search',)),))
         with self.assertRaises(ValueError):
@@ -135,7 +141,7 @@ class HarnessTests(unittest.TestCase):
         def factory(profile):
             return ConsultationEngine(profile, provider=provider, transport='inprocess')
         with patch.object(ModelConfig, 'from_env', return_value=self.f.config):
-            workspace = Workspace(self.path, runs=self.root, engine=factory(Profile(renderer='compact')))
+            workspace = Workspace(self.path, runs=self.root, engine=factory(Profile.load(Path(__file__).resolve().parents[1] / 'config/compact.json')))
             identity = workspace.start('agent', 'Question')['run_id']
             deadline = time.monotonic() + 5
             while workspace.active and time.monotonic() < deadline:

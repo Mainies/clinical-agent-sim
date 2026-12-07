@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "tasks": {
+    "handoff": [
+      {
+        "name": "handoff",
+        "version": "1",
+        "requires": [
+          "chart_review",
+          "fhir_read"
+        ],
+        "instruction": "For handoff, identify the current encounter. Use recent_documents to locate and read the latest relevant update early. Check service time, clinical changes, recent observations, investigations, treatment actually given and pending actions as relevant. Reconcile older plans with newer evidence. Distinguish unavailable information from records you did not inspect. Prioritise what the incoming clinician needs. Cite the underlying sources."
+      }
+    ]
+  }
+}

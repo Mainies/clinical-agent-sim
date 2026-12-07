@@ -48,6 +48,18 @@ class Benchmarks(unittest.TestCase):
                 m.probe()
 
     @patch.object(m, 'check_identity')
+    @patch.object(m.ChatModel, 'complete')
+    def test_separate_local_model(self, complete, identity):
+        from dataclasses import replace
+        local = replace(m.config(), model='medgemma-2-e4b-bf16', base_url='http://127.0.0.1:8014/v1')
+        complete.return_value = dict(response('stop', content='violet-731'), model=local.model)
+        m.probe(connection=local, tools=False)
+        identity.assert_called_once_with(local)
+        self.assertNotIn('chat_template_kwargs', complete.call_args.args[0])
+        self.assertEqual(complete.call_args.args[0]['model'], local.model)
+        self.assertNotEqual(m.config().model, local.model)
+
+    @patch.object(m, 'check_identity')
     @patch('urllib.request.build_opener')
     def test_gemma_wire_round_trip(self, build, identity):
         def wire(reason, **message):

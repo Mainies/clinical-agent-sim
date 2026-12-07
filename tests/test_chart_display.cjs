@@ -135,3 +135,182 @@ test('clinical sections depend on FHIR categories, not dataset-specific codes', 
   assert.ok(!f.isClinicalFinding(r));
   assert.ok(!f.isClinicalFinding({resourceType:'DocumentReference'}));
 });
+
+test('local Markdown renders tables and emphasis while keeping links and markup inert', () => {
+  const md = require('../clinical_sim/static/markdown-it.min.js')({html:false,linkify:false,breaks:true})
+    .disable(['link','image','autolink','reference']);
+  const rendered = md.render('| Evidence | Result |\n|---|---|\n| **Order** | [MedicationRequest/example] |\n\n<script>alert(1)</script> ![x](https://example.org/pic) [link](https://example.org)');
+  assert.match(rendered, /<table>/);
+  assert.match(rendered, /<strong>Order<\/strong>/);
+  assert.match(rendered, /\[MedicationRequest\/example\]/);
+  assert.doesNotMatch(rendered, /<(script|img|a)\b/);
+});
+
+test('chart search follows the published section map and opens exact source references', () => {
+  const chart = {
+    resources: [
+      {resourceType:'Observation', id:'a', code:{text:'Serum sodium'}, valueQuantity:{value:135,unit:'mmol/L'},
+        extension:[{url:'private-metadata',valueString:'unsearchable'}]},
+      {resourceType:'DocumentReference', id:'b', description:'Consult'},
+      {resourceType:'Medication', id:'c', code:{text:'Fixture medicine'}},
+      {resourceType:'MedicationAdministration', id:'d', medicationReference:{reference:'Medication/c'},
+        status:'not-done', note:[{text:'Dose declined'}]}
+    ],
+    sections:{'Observation/a':'findings'},
+    decoded_attachments:[{resource:'DocumentReference/b',text:'A very long note. '.repeat(20)+'Repeat\n  sodium tomorrow.'}]
+  };
+  const index = f.chartIndex(chart);
+  assert.equal(index[0].section, 'findings');
+  assert.deepEqual(f.searchChart(index,'sodium').map(h=>h.ref), ['Observation/a','DocumentReference/b']);
+  assert.match(f.searchChart(index,' REPEAT sodium ')[0].snippet,/….*Repeat sodium tomorrow/);
+  assert.equal(f.searchChart(index,'135 mmol/L')[0].ref, 'Observation/a');
+  assert.equal(f.searchChart(index,'unsearchable').length, 0);
+  assert.equal(f.searchChart(index,'dose declined')[0].label, 'Fixture medicine');
+  assert.match(f.searchChart(index,'dose declined')[0].detail,/not-done/);
+  assert.equal(f.searchChart(f.chartIndex({resources:[]}), 'sodium').length, 0);
+});
+
+test('observation order uses comparable event clocks and preserves source order for ties', () => {
+  const prefix='https://clinical-agent-sim.invalid/fhir/StructureDefinition/';
+  const hour = (value, name='observed-hour') => ({extension:[{url:prefix+name,valueDecimal:value}]});
+  const early = hour(-1), late = hour(0), tie = hour(0), documented = hour(5,'available-hour');
+  const records = [early,documented,late,tie];
+  assert.deepEqual(f.observationOrder(records),[late,tie,early,documented]);
+  assert.equal(records[0],early);
+  const first={effectiveDateTime:'2026-01-03T11:00:00+11:00'}, second={effectiveInstant:'2026-01-03T01:00:00Z'};
+  assert.deepEqual(f.observationOrder([first,second]),[second,first]);
+  assert.equal(f.observationOrder([first,early]),null);
+  assert.equal(f.observationOrder([documented,{issued:'2026-01-04T00:00:00Z'}]),null);
+});
+
+test('display keeps one-sided ranges, comparisons and recorded flags explicit', () => {
+  const r={referenceRange:[{high:{value:5,comparator:'<',unit:'mg/L'}}],note:[{text:'Source flag: H'}]};
+  assert.equal(f.referenceDetails(r),'Upper <5 mg/L\nSource flag: H');
+});
+
+test('patient filtering is confined to displayed labels and citation provenance stays qualified', () => {
+  const patients=[{id:'internal',label:'Patient 080'},{id:'b',label:'Patient 081'}];
+  assert.deepEqual(f.patientMatches(patients,'080'),[patients[0]]);
+  assert.deepEqual(f.patientMatches(patients,'PATIENT'),patients);
+  assert.deepEqual(f.patientMatches(patients,'internal'),[]);
+  assert.equal(f.citationLabel('chart_only'),'Chart only');
+  assert.equal(f.citationLabel('carried'),'From earlier chart evidence');
+  assert.equal(f.citationLabel('wrong_version'),'Different chart version');
+  assert.equal(f.citationLabel(undefined),'Evidence access unknown');
+});
+
+test('shared rows enrich search without creating duplicate sources or crossing versions', () => {
+  const resources = [
+    {resourceType:'Encounter',id:'visit',meta:{versionId:'2'}},
+    {resourceType:'Observation',id:'triage',meta:{versionId:'3'},valueString:'Original text'},
+  ];
+  const presentation = [
+    {ref:'Encounter/visit',version:'2',title:'Encounter reason',fields:[{label:'Reason',value:'Synthetic complaint'}]},
+    {ref:'Observation/triage',version:'2',title:'Stale title',fields:[]},
+    {ref:'Observation/missing',title:'Missing title',fields:[]},
+  ];
+  const index = f.chartIndex({resources,views:{presentation}});
+  assert.deepEqual(f.viewEntries(index,'presentation').map(e => e.ref), ['Encounter/visit']);
+  assert.deepEqual(f.searchChart(index,'synthetic complaint').map(e => e.ref), ['Encounter/visit']);
+  assert.equal(f.searchChart(index,'title').length,0);
+  assert.equal(f.searchChart(index,'original text')[0].ref,'Observation/triage');
+});
+
+test('documentation preserves directory order and opens the corresponding original text', () => {
+  const resources = [
+    {resourceType:'DocumentReference',id:'note'},
+    {resourceType:'DiagnosticReport',id:'report',conclusion:'Original conclusion'},
+    {resourceType:'DocumentReference',id:'other'},
+  ];
+  const documentation = [
+    {ref:'DiagnosticReport/report',title:'Report',fields:[]},
+    {ref:'DocumentReference/note',title:'History',fields:[]},
+  ];
+  const index = f.chartIndex({resources,views:{documentation},
+    decoded_attachments:[{resource:'DocumentReference/note',text:'Original narrative'}]});
+  assert.deepEqual(f.documents(index).map(e => e.ref),
+    ['DiagnosticReport/report','DocumentReference/note','DocumentReference/other']);
+  assert.match(f.documents(index)[0].detail,/Original conclusion/);
+  assert.match(f.documents(index)[1].detail,/Original narrative/);
+});
+
+test('administration preserves explicit action, unknown status and separate event and documentation clocks', () => {
+  const resources = ['MedicationRequest','MedicationStatement','MedicationAdministration'].map(resourceType =>
+    ({resourceType,id:'same',medicationCodeableConcept:{text:'Fixture medication'}}));
+  const medication_administration = [{ref:'MedicationAdministration/same',title:'Fixture medication',status:'unknown',
+    fields:[{label:'Event',value:'Not given'},{label:'Event offset',value:'0 h from admission'},
+      {label:'Documentation offset',value:'3 h from admission'}]}];
+  const index = f.chartIndex({resources,views:{medication_administration}});
+  const groups = f.medicationGroups(index);
+  assert.deepEqual(groups.map(g => g.entries.map(e => e.ref)), [
+    ['MedicationAdministration/same'], ['MedicationRequest/same'], ['MedicationStatement/same'], []
+  ]);
+  const hits = f.searchChart(index,'not given');
+  assert.equal(hits.length,1);
+  assert.match(hits[0].detail,/Status: unknown\nEvent: Not given\nEvent offset: 0 h from admission\nDocumentation offset: 3 h from admission/);
+  assert.deepEqual(f.medicationGroups([]).flatMap(g => g.entries),[]);
+});
+
+test('assistant activity distinguishes directory access, partial pages and empty results', () => {
+  const event = {name:'clinical_view',arguments:{view:'documentation'},
+    result:{view:{rows:[{}],total:4,next_offset:1}}};
+  assert.deepEqual(f.viewActivity(event),{label:'Document directory',detail:'1 of 4 rows · more available'});
+  event.result.view = {rows:[],total:0,next_offset:null};
+  assert.equal(f.viewActivity(event).detail,'0 of 0 rows');
+  assert.equal(f.viewActivity({name:'fhir_read'}),null);
+  assert.equal(f.citationLabel('directory_only'),'Document listing only, content not retrieved');
+  assert.equal(f.citationLabel('view_only'),'Chart excerpt, open original');
+});
+
+test('recent documents preserve supplied chronology and fallback sources, with directory-only filtering', () => {
+  const resources = ['early','late','undated'].map(id => ({resourceType:'DocumentReference',id,meta:{versionId:'2'}}));
+  const recent_documents = [
+    {ref:'DocumentReference/late',title:'Ward review',fields:[{label:'Author',value:'Night registrar'}],version:'2'},
+    {ref:'DocumentReference/early',title:'Admission',fields:[],version:'2'},
+    {ref:'DocumentReference/undated',title:'Stale label',fields:[],version:'1'}
+  ];
+  const index = f.chartIndex({resources,operations:{recent_documents},
+    decoded_attachments:[{resource:'DocumentReference/late',text:'Body-only phrase'}]});
+  const docs = f.documents(index);
+  assert.deepEqual(docs.map(e => e.r.id),['late','early','undated']);
+  assert.equal(f.filterRows(docs,'recent_documents',' REGISTRAR ')[0].r.id,'late');
+  assert.equal(f.filterRows(docs,'recent_documents','Stale label').length,0);
+  assert.equal(f.filterRows(docs,'recent_documents','Body-only phrase').length,0);
+  assert.equal(f.searchChart(index,'Body-only phrase')[0].r.id,'late');
+});
+
+test('review filters keep distinct order routes and never present linked counts as original source fields', () => {
+  const resources = ['iv','oral'].map(id => ({resourceType:'MedicationRequest',id,medicationCodeableConcept:{text:'Example'}}));
+  const medication_review = resources.map(r => ({ref:'MedicationRequest/'+r.id,title:'Example',fields:[
+    {label:'Route',value:r.id},{label:'Linked events',value:r.id === 'oral' ? 'No linked administration' : '1 completed'}]}));
+  const index = f.chartIndex({resources,operations:{medication_review}});
+  const rows = f.viewEntries(index,'medication_review');
+  assert.deepEqual(f.filterRows(rows,'medication_review','no linked').map(e => e.r.id),['oral']);
+  assert.equal(f.filterRows(rows,'medication_review','example').length,2);
+  assert.doesNotMatch(rows[1].detail,/No linked administration/);
+});
+
+test('lab trends keep source order from the operation and report partial retrieval in activity', () => {
+  const resources = ['old','new'].map(id => ({resourceType:'Observation',id}));
+  const lab_trends = ['new','old'].map(id => ({ref:'Observation/'+id,title:'Test',fields:[{label:'Result',value:'<5 mg/L'}]}));
+  const index = f.chartIndex({resources,operations:{lab_trends}});
+  const rows = f.filterRows(f.viewEntries(index,'lab_trends'),'lab_trends','<5 mg/L');
+  assert.deepEqual(rows.map(e => e.r.id),['new','old']);
+  assert.deepEqual(f.viewActivity({name:'chart_review',arguments:{view:'lab_trends'},
+    result:{view:{rows:[{}],total:2,next_offset:1}}}),{label:'Laboratory trends',detail:'1 of 2 rows · more available'});
+});
+
+test('qualified and multiple ranges stay in the source and explicit flags remain visible', () => {
+  const bound = {high:{value:25,unit:'mg/L'}};
+  for (const referenceRange of [[bound,bound],[{...bound,age:{low:{value:18}}}]]) {
+    const text = f.referenceDetails({referenceRange,interpretation:[{text:'High'}]});
+    assert.match(text,/source FHIR record/);
+    assert.match(text,/High/);
+    assert.doesNotMatch(text,/25 mg/);
+  }
+});
+
+test('review filtering matches either spelling of the micro sign', () => {
+  const entries = [{shared:{lab_trends:{title:'Test',fields:[{label:'Result',value:'1 µmol/L'}]}}}];
+  assert.deepEqual(f.filterRows(entries,'lab_trends','μmol/l'),entries);
+});

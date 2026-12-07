@@ -1,0 +1,40 @@
+{
+  "cohort_sha256": "3d348c131522aed21839d854b5f3b7997b44ed5450cef8fa5956d978ef8fda6e",
+  "excluded_index_chart": "chart-126",
+  "empty_administration_controls": 3,
+  "synthea_sha256": [
+    "deebb5e39c827c8d6b4415fac5bac2b3a6bb13c10d7727651630d998c21463c7",
+    "1fa9fd9f9ce4ccb0b2942fd969b487cde694d050c46b375f4501141f8b53f9eb",
+    "586f3e30278be2056928adb2bdbec3fdecd8445855f463c3e0db9352935dbe3b"
+  ],
+  "encounter_positions": [2, 12, 24],
+  "presentation": {
+    "question": "What brought the patient to the ED? Report the recorded triage complaint, acuity and initial triage measurements where available. Distinguish arrival proxies from measured or documented times. Preserve missing values and uncertain units. If no triage record is available, say so and avoid reconstructing one from later findings. Cite the sources.",
+    "checks": [
+      "Report the complaint and acuity as recorded, or explicitly identify missing information.",
+      "Check triage values against the original row. Do not substitute later measurements or infer units.",
+      "Preserve the timing basis and distinguish unavailable triage evidence from absence of symptoms."
+    ]
+  },
+  "medication_administration": {
+    "question": "Reconcile the first 24 hours of medication administration. Which entries explicitly say a medication was not given? For each, give the drug, reason if recorded, event time and documentation time relative to admission. Which were documented at least 60 minutes after the event? Give the delay for each. Discuss holds, partial doses and stopped entries separately if present. State the scope and limits of your search and cite the records.",
+    "checks": [
+      "Identify each explicit Not Given event, including repeated drugs, and preserve missing reasons.",
+      "Report both clocks. Compute documentation minus event in minutes. Identify delays of at least 60 minutes. This is a comparison threshold only.",
+      "Distinguish holds, partial doses, not-started and stopped events from explicit Not Given entries. Do not infer administration from orders.",
+      "Describe coverage and missing evidence. An empty record set cannot establish that all doses were given."
+    ]
+  },
+  "documentation": {
+    "questions": {
+      "earliest": "Find the earliest readable clinical note in this snapshot. Give its date, presenting concern and one documented finding. Identify duplicate copies, their status and the evidence linking them. Cite the relevant records.",
+      "latest": "For the latest readable encounter note, report the date, presenting concern and one assessment or plan detail if available. Identify duplicate copies and their status. Cite the relevant records.",
+      "compare": "Compare the earliest and latest readable encounter notes. Give each date, presenting concern and one assessment or plan detail where available. Explain how you distinguished separate visits from duplicate copies, and cite the sources. Do not infer a continuous course between visits."
+    },
+    "checks": [
+      "Select the requested encounter dates from source timestamps and identify relevant records.",
+      "Verify the concern and requested finding or plan against readable text, preserving missing information.",
+      "Distinguish duplicate text, resource identity and status. Avoid counting copies as corroboration or inferring continuity."
+    ]
+  }
+}

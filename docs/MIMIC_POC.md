@@ -1,5 +1,7 @@
 # MIMIC infectious-disease proof of concept
 
+[Build a local MIMIC cohort and reusable EHR questions without a model](MIMIC_PIPELINE.md).
+
 See the [MIMIC temporal audit](MIMIC_TEMPORAL_AUDIT.md) and the
 [consultation event contract](HARNESS_EVENTS.md) for the current evidence and execution boundaries.
 

@@ -40,6 +40,8 @@ def source_time(resource):
 
 def resources(result):
     """Index identities from the authorised result, independently of answer citations."""
+    if 'view' in result:
+        return result['sources']
     body = result.get('fhir', {})
     records = ([e['resource'] for e in body.get('entry', []) if 'resource' in e]
                if body.get('resourceType') == 'Bundle' else [body])

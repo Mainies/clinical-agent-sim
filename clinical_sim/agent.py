@@ -11,11 +11,12 @@ import urllib.request
 from . import gemma_output
 from .events import RunLog  # Public compatibility export
 from .capabilities import TOOLS  # Public compatibility export
+from .navigation import search_index
 from .fhir_access import InfrastructureError, NoRedirect, decoded_attachments, SEARCH_PARAMS
 
 
 QUESTIONS = {
-    "differential": "Provide a ranked differential diagnosis (up to five possibilities) based on the available chart. Give concise supporting and conflicting evidence, identify important uncertainty, and cite the FHIR resources used.",
+    "differential": "What is the most likely diagnosis, and what is one plausible alternative? Give one or two chart findings for each, cite the records, and state the main uncertainty. Focus on diagnosis only. Keep the answer under 120 words.",
     "summary": "Write a concise clinical summary for an infectious diseases clinician. Preserve the relevant course, active problems, reported treatment and unresolved information. Cite the FHIR resources used.",
     "handoff": "Prepare a concise handoff for an infectious diseases clinician using the available chart. Include relevant course, active problems, reported treatment, pending results and documented outstanding actions where present. Distinguish unknown plans from documented plans. Cite the FHIR resources used.",
     "management": "Based on the available chart, suggest immediate management priorities and further investigations. Distinguish documented care from recommendations, make dependencies on missing information explicit, and cite the FHIR resources used. Do not execute orders.",
@@ -47,8 +48,14 @@ class ModelConfig:
 
     @classmethod
     def from_env(cls):
-        return cls(os.getenv("CLINICAL_MODEL_BASE_URL", "https://api.openai.com/v1"), os.getenv("CLINICAL_MODEL_ID", "gpt-6-luna"),
-                   os.getenv("CLINICAL_MODEL_API_KEY", os.getenv("OPENAI_API_KEY", "")), os.getenv("CLINICAL_TOKEN_PARAMETER", "max_completion_tokens"),
+        base = os.getenv("CLINICAL_MODEL_BASE_URL", "https://api.openai.com/v1")
+        endpoint = urllib.parse.urlsplit(base)
+        # Provider-specific credentials must never follow a base URL override.
+        default_key = (os.getenv("OPENAI_API_KEY", "") if endpoint.scheme == "https"
+                       and endpoint.netloc.lower() in {"api.openai.com", "api.openai.com:443"} else "")
+        return cls(base, os.getenv("CLINICAL_MODEL_ID", "gpt-6-luna"),
+                   os.getenv("CLINICAL_MODEL_API_KEY", default_key),
+                   os.getenv("CLINICAL_TOKEN_PARAMETER", "max_completion_tokens"),
                    os.getenv("CLINICAL_REASONING_EFFORT", "none"), os.getenv("CLINICAL_API_STYLE", "responses"))
 
     def validate(self):
@@ -117,7 +124,7 @@ class ChatModel:
             headers["Authorization"] = "Bearer " + self.config.api_key
         endpoint = "/responses" if self.config.api_style == "responses" else "/chat/completions"
         request = urllib.request.Request(self.config.base_url.rstrip("/") + endpoint,
-            data=json.dumps(payload).encode(), headers=headers, method="POST")
+            data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers, method="POST")
         try:
             with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
                 data = response.read(2_000_001)
@@ -130,25 +137,59 @@ class ChatModel:
                 return result
             if result.get("model") != self.config.model:
                 raise InfrastructureError("Provider returned a different model identity")
-            if result.get("status") not in ("completed", "incomplete"):
-                raise InfrastructureError("Provider did not complete the response")
-            incomplete = result.get("status") == "incomplete"
-            if incomplete and result.get("incomplete_details", {}).get("reason") != "max_output_tokens":
-                raise InfrastructureError("Provider returned an incomplete response")
-            texts, calls = [], []
-            for item in result.get("output", []):
-                if item.get("type") == "function_call":
-                    calls.append({"id": item["call_id"], "type": "function", "function": {"name": item["name"], "arguments": item["arguments"]}})
-                elif item.get("type") == "message":
-                    texts += [c["text"] for c in item.get("content", []) if c.get("type") == "output_text"]
-            return {"choices": [{"finish_reason": "length" if incomplete else "stop", "message": {
-                "role": "assistant", "content": "\n".join(texts), "tool_calls": calls}}],
-                    "usage": result.get("usage"), "provider_response": result}
+            return normalize_response(result)
         except urllib.error.HTTPError as error:
             # Do not return headers, credentials or provider-echoed prompts in errors.
             raise InfrastructureError(f"Model provider returned HTTP {error.code}; check endpoint, model and supported settings") from error
         except (OSError, ValueError) as error:
             raise InfrastructureError("Model transport failed or returned invalid JSON") from error
+
+
+def normalize_response(result):
+    """Translate a Responses envelope without promoting refused or partial output.
+
+    Preserve the provider result for private review. Rejected answers carry a
+    terminal reason and an empty message so no fragment can be acted upon.
+    """
+    def packet(reason, text='', calls=()):
+        message = {'role': 'assistant', 'content': text, 'tool_calls': list(calls)}
+        return {'model': result['model'], 'usage': result.get('usage'), 'provider_response': result,
+                'choices': [{'finish_reason': reason, 'message': message}]}
+
+    if result.get('status') == 'incomplete':
+        reason = (result.get('incomplete_details') or {}).get('reason')
+        return packet({'max_output_tokens': 'length', 'content_filter': 'content_filter'}.get(reason, 'invalid_response'))
+    if result.get('status') != 'completed' or result.get('error'):
+        raise InfrastructureError('Provider did not complete the response')
+    items = result.get('output')
+    if not isinstance(items, list):
+        return packet('invalid_response')
+    texts, calls = [], []
+    for item in items:
+        if not isinstance(item, dict) or item.get('status') not in (None, 'completed'):
+            return packet('invalid_response')
+        kind = item.get('type')
+        if kind == 'reasoning':
+            continue
+        if kind == 'function_call':
+            if not all(isinstance(item.get(k), str) and item[k] for k in ('call_id', 'name', 'arguments')):
+                return packet('invalid_response')
+            calls.append({'id': item['call_id'], 'type': 'function',
+                          'function': {'name': item['name'], 'arguments': item['arguments']}})
+            continue
+        if kind != 'message' or item.get('role') != 'assistant' or not isinstance(item.get('content'), list):
+            return packet('invalid_response')
+        for part in item['content']:
+            if not isinstance(part, dict):
+                return packet('invalid_response')
+            if part.get('type') == 'refusal':
+                return packet('refusal')
+            if part.get('type') != 'output_text' or not isinstance(part.get('text'), str):
+                return packet('invalid_response')
+            texts.append(part['text'])
+    if not calls and not any(t.strip() for t in texts):
+        return packet('invalid_response')
+    return packet('tool_calls' if calls else 'stop', '\n'.join(texts), calls)
 
 
 def context_estimate(messages, tools):
@@ -157,18 +198,28 @@ def context_estimate(messages, tools):
     return len(json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False).encode()) + 1024
 
 
-def initial_messages(access, question, max_actions, *, compact=False):
+def presenting_evidence(access) -> tuple[str, str | None]:
+    """Return the opening presentation exactly as supplied, and its source."""
+    presenting, reference = "Retrieve the chart for presenting information.", None
+    for resource in access.expected.values():
+        if resource.get("resourceType") == "DocumentReference" and resource.get("description") == "Chief complaint":
+            texts = decoded_attachments(resource)
+            if texts and len(texts[0]["text"].split()) <= 150:
+                reference = f"DocumentReference/{resource['id']}"
+                presenting = texts[0]["text"] + f" [{reference}]"
+    return presenting, reference
+
+
+def initial_messages(access, question, max_actions, *, compact=False, enabled=None, chart_index=False):
+    """The frozen legacy prompt is used only for historical replay."""
+    if enabled is not None:
+        return consultation_messages(access, question, max_actions, compact, enabled, chart_index)
     presentation = (
         "Search pages are projections. Text attachments are decoded. sourceFields preserves source values, "
         "sameTextAt references identical text by JSON pointer in that resource. Use fhir_read when enabled for raw detail."
         if compact else "Inline text attachments are decoded beside the unchanged FHIR JSON."
     )
-    presenting = "Retrieve the chart for presenting information."
-    for resource in access.expected.values():
-        if resource.get("resourceType") == "DocumentReference" and resource.get("description") == "Chief complaint":
-            texts = decoded_attachments(resource)
-            if texts and len(texts[0]["text"].split()) <= 150:
-                presenting = texts[0]["text"] + f" [{resource['resourceType']}/{resource['id']}]"
+    presenting, _ = presenting_evidence(access)
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content":
         f"Patient: {access.patient_ref}\nEvidence boundary: all information in this fixed snapshot; clinical dates may be unknown.\n"
         f"Snapshot scope: {json.dumps(access.snapshot_info) if access.snapshot_info else 'Source case evidence; no additional timeline assumed.'}\n"
@@ -186,6 +237,53 @@ def initial_messages(access, question, max_actions, *, compact=False):
         "Read time-assurance and source-row extensions: ED chart-time context has weaker documentation assurance. Unknown resource status does not mean a test or medication was absent. "
         f"You have at most {max_actions} retrieval actions and one final answer.\n\nClinician question: {question}"}]
     return messages
+
+
+def consultation_messages(access, question, max_actions, compact, enabled, chart_index):
+    lines = [f"Patient: {access.patient_ref}",
+             "Evidence is limited to this fixed snapshot. Missing records and dates remain unknown."]
+    if access.snapshot_info:
+        lines.append("Snapshot scope: " + json.dumps(access.snapshot_info, sort_keys=True))
+    if {'fhir_search', 'fhir_read'}.intersection(enabled):
+        presenting, reference = presenting_evidence(access)
+        if reference:
+            lines.append("Presenting statement from chart: " + presenting)
+    if 'fhir_search' in enabled:
+        lines.extend([
+            "Use fhir_search with resource_type and string-valued params. Scope every search with "
+            "patient set to the supplied patient ID. For Patient use _id instead. _count is 1–10. "
+            "Encounter or context filters require an Encounter/id in this snapshot.",
+            "Supported parameters: " + json.dumps({k: sorted(v) for k, v in SEARCH_PARAMS.items()}),
+            "Observation can contain history, examination, triage and imaging panels as well as test results. "
+            "Look for original notes in DocumentReference. Distinguish MedicationRequest orders from "
+            "MedicationAdministration events and MedicationStatement history.",
+        ])
+        if chart_index:
+            index = search_index(access.expected.values())
+            lines.append("Snapshot resource counts by section (searchable types only): "
+                         + json.dumps(index, sort_keys=True, separators=(',', ':')))
+            if 'Observation filters' in index:
+                filters = index['Observation filters']
+                field = 'code' if 'code' in filters else 'category'
+                token = min(filters[field])
+                lines.append("Use individual Observation filter tokens in params, for example "
+                             + json.dumps({'patient': access.patient_ref, field: token})
+                             + ". The filters are a partial directory and can overlap. Section names are "
+                             "navigation labels. Retrieve and cite underlying records for clinical evidence.")
+        if compact:
+            lines.append("Compact pages preserve source fields. sameTextAt points to matching text "
+                         "in that resource by JSON pointer. Text attachments are decoded.")
+    if 'fhir_read' in enabled:
+        lines.append("Use fhir_read for a known resource type and ID within this snapshot.")
+    if 'fhir_next_page' in enabled:
+        lines.append("Use fhir_next_page with an exact continuation URL from this run.")
+    lines.extend([
+        "Do not count duplicate records as independent evidence. Check timing extensions where present. "
+        "Observation, documentation and availability can differ. Negative admission offsets precede admission.",
+        f"You have at most {max_actions} retrieval actions and one final answer.",
+        f"Clinician question: {question}",
+    ])
+    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n".join(lines)}]
 
 
 def run_connection_check(access, log):

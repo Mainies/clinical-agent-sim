@@ -1,0 +1,28 @@
+{
+  "resourceType": "Bundle",
+  "type": "collection",
+  "entry": [
+    {
+      "fullUrl": "https://example.invalid/fhir/Patient/example-b",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "example-b"
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/MedicationRequest/example-b-rx",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "example-b-rx",
+        "subject": {
+          "reference": "Patient/example-b"
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "text": "Example medicine A"
+        }
+      }
+    }
+  ]
+}

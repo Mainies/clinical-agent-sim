@@ -90,9 +90,7 @@ def probe(f):
             return dict(payload,provider_padding='x'*80000)
     model = Expanded([answer()])
     result,_,events = run(model)
-    request = next(e for e in events if e['kind']=='model_request')
-    yield 'expanded_provider_fixture',dict(status=result['status'],estimate=request['estimated_context'],
-                                           wire_bytes=len(json.dumps(request['payload']).encode()))
+    yield 'expanded_provider_fixture',dict(status=result['status'], sent=result['model_calls'])
 
     class Slow:
         def complete(self,payload,timeout):

@@ -1,10 +1,17 @@
-"""Check one v2 agent trace offline and print a summary without clinical content."""
+"""Check one v2 or v3 agent trace offline and print a summary without clinical content."""
 import argparse
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .events import ACTORS, VERSION, matched_actions
+from . import review_access
+from .fhir_access import InfrastructureError, ToolInputError
+from .working_memory import WorkingMemory
+from .view_access import page_result, parameters
+from .events import outputs, ACTORS, VERSION, matched_actions
 from .evidence import digest, fingerprint, resources
+from .provenance import EvidenceLedger, contains_opening, record_ids
+from .rendering import ObservationRenderer
 
 
 class TraceError(ValueError):
@@ -16,8 +23,122 @@ def require(condition, reason):
         raise TraceError(reason)
 
 
+def check_decisions(events, serial):
+    """Link completed decisions to calls, charged operations, and the terminal answer."""
+    responses = {}
+    decision = None
+    turn = 0
+    final = False
+    for event in events:
+        kind = event['kind']
+        if kind == 'model_response':
+            require(event['turn'] == turn + 1 and event['turn'] not in responses, 'Unexpected response turn')
+            responses[event['turn']] = event
+        elif kind == 'policy_decision':
+            turn += 1
+            require(decision is None and event['turn'] == turn and event['final'] == final, 'Unexpected decision')
+            response = responses.get(turn)
+            require(event['call'] == (response['call'] if response else None), 'Decision call mismatch')
+            decision = event['decision']
+            if serial:
+                require(response is not None, 'Missing serial response')
+                choices = response['response']['choices']
+                require(len(choices) == 1 and choices[0]['message'] == decision, 'Decision differs from provider')
+                expected = 'tool_calls' if decision.get('tool_calls') else 'stop'
+                require(choices[0].get('finish_reason', expected) == expected, 'Incomplete provider response')
+        elif kind in ('tool_attempt', 'retrieval_stopped'):
+            calls = (decision or {}).get('tool_calls') or []
+            if kind == 'tool_attempt':
+                require(not final and event['turn'] == turn and len(calls) == 1, 'Missing tool decision')
+                call = calls[0]
+                require((call['id'], call['function']['name'], call['function']['arguments']) ==
+                        (event['tool_call_id'], event['name'], event['raw_arguments']), 'Tool decision mismatch')
+            else:
+                if event['reason'] == 'finish_retrieval':
+                    require(len(calls) == 1 and calls[0]['function']['name'] == 'finish_retrieval'
+                            and json.loads(calls[0]['function']['arguments']) == {}, 'Missing finish decision')
+                else:
+                    require(decision is None, 'Unconsumed decision before forced stop')
+                final = True
+            decision = None
+        elif kind == 'finished':
+            require(decision and not decision.get('tool_calls') and decision.get('content') == event['result']['answer'],
+                    'Terminal answer differs from policy')
+
+
+def check_review(event, opening):
+    entry = opening['capabilities'][event['name']]
+    require(not (entry['fixed'].keys() & event['arguments'].keys()), 'Overridden review preset')
+    arguments = {**entry['fixed'], **event['arguments']}
+    try:
+        page, refs = review_access.select(opening['view_index']['chart_review'], arguments)
+        reads = event['http']
+        require(len(reads) == len(refs), 'Missing or extra chart review reads')
+        for read, ref in zip(reads, refs, strict=True):
+            require(read['method'] == 'GET' and read['status'] == 200 and
+                    read['url'] == opening['view_base'] + '/' + ref, 'Invalid chart review read')
+        expected = review_access.page_result(page, refs, [read['body'] for read in reads])
+    except (InfrastructureError, ToolInputError) as error:
+        raise TraceError('Cannot reconstruct chart review page') from error
+    require(expected == event['result'], 'Chart review differs from source records')
+
+
+def check_view(event, opening):
+    entry = opening['capabilities'][event['name']]
+    require(not (entry['fixed'].keys() & event['arguments'].keys()), 'Overridden view preset')
+    name, offset, limit = parameters({**entry['fixed'], **event['arguments']})
+    index = opening['view_index'][name]
+    reads = event['http']
+    require(all(item['method'] == 'GET' and item['status'] == 200 for item in reads),
+            'Invalid clinical view reads')
+    expected = page_result(name, offset, len(index), [item['body'] for item in reads])
+    require(offset <= len(index) and [row['reference'] for row in expected['sources']] == index[offset:offset+limit],
+            'Clinical view differs from pinned membership')
+    for read, source in zip(reads, expected['sources'], strict=True):
+        suffix = '/' + source['reference']
+        if opening.get('view_base'):
+            require(read['url'] == opening['view_base'] + suffix, 'Clinical view read URL mismatch')
+        else:
+            require(urlsplit(read['url']).path.endswith(suffix), 'Clinical view read path mismatch')
+    require(expected == event['result'], 'Clinical view differs from source records')
+
+
+def check_projection(event, action, renderer):
+    """Verify the built-in projection by rendering the recorded result again."""
+    represented = event['represented']
+    index = record_ids(action['index'])
+    require(represented is None or all(row in index for row in represented), 'Foreign projection reference')
+    if event['withheld'] or action['outcome'] != 'success':
+        require(represented == [], 'Withheld or unsuccessful result credited')
+    if renderer is not None and not event['withheld']:
+        content = renderer.render(action['operation'], action['result'])
+        if action.get('header'):
+            content = action['header'] + '\n' + content
+        require(content == event['observation']['content'], 'Rendered content differs from result')
+        if action['outcome'] == 'success':
+            require(represented == index, 'Rendered resource index mismatch')
+    action['represented'] = None if represented is None else len(represented)
+
+
 def review(events):
+    try:
+        return _review(list(events))
+    except TraceError:
+        raise
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
+        raise TraceError('Malformed consultation trace') from error
+
+
+def _review(events):
     """Reconstruct attempts and exact observation inclusion from the recorded wire bodies."""
+    opening = None
+    version = events[0].get('trace_version') if events else None
+    require(version in (2, VERSION), 'Expected a v2 or v3 trace')
+    ledger = EvidenceLedger()
+    memory = None
+    masked = set()
+    renderer = None
+    serial = False
     run = end = pending_call = pending_action = None
     elapsed = -1
     actions, observations, requests = {}, {}, {}
@@ -26,7 +147,7 @@ def review(events):
     stopped = None
     for index, event in enumerate(events, 1):
         require(end is None, 'Event after terminal result')
-        require(event.get('trace_version') == VERSION, 'Requires a v2 trace')
+        require(event.get('trace_version') == version, 'Mixed trace versions')
         run = run or event['run_id']
         kind = event['kind']
         require(event['run_id'] == run and event['sequence'] == index and
@@ -38,6 +159,21 @@ def review(events):
             require(not started and event['mode'] == 'agent', 'Expected one agent consultation')
             started = True
             limit = event['budgets']['actions']
+            if version == VERSION:
+                context = events[0]
+                if 'task_profile_sha256' in context or 'clinician_task' in context:
+                    require(context['kind'] == 'workspace_context' and
+                            fingerprint([context['clinician_task'], event['profile']]) == context['task_profile_sha256'],
+                            'Task selection differs from effective profile')
+                require(fingerprint(event['profile']) == event['profile_sha256'], 'Profile changed')
+                require(fingerprint(event['capabilities']) == event['tools_sha256'], 'Tool contract changed')
+                opening = event
+                if event['profile'].get('memory', 'off') != 'off':
+                    memory = WorkingMemory()
+                serial = event['profile']['policy'] == 'serial'
+                if event['builtin_renderer']:
+                    renderer = ObservationRenderer(event['profile']['renderer'])
+                    require(event['renderer_version'] == renderer.version, 'Unsupported renderer version')
         elif kind == 'finished':
             end = event['result']
         elif kind != 'workspace_context':
@@ -51,9 +187,13 @@ def review(events):
                     'Action outside retrieval budget')
             require(number == len(actions)+1 and pending_action is None and pending_call is None,
                     'Unexpected serial action')
+            if opening:
+                operation = opening['capabilities'].get(event['name'], {}).get('operation', event['name'])
+                require(operation == event['operation'], 'Incorrect routed operation')
             pending_action = number
             actions[number] = dict(turn=event['turn'], tool_call_id=event['tool_call_id'], name=event['name'],
-                                   outcome='pending', resources=0, observation='none', acknowledged_calls=[])
+                                   outcome='pending', resources=0, observation='none', acknowledged_calls=[],
+                                   operation=event['operation'], raw=event['raw_arguments'], represented=None)
         elif kind in ('tool_result','tool_failure','observation'):
             number = event['action']
             require(number == pending_action, 'Unmatched tool event')
@@ -65,6 +205,12 @@ def review(events):
                 checksum = digest(message['content'])
                 require(message['tool_call_id'] == action['tool_call_id'] and checksum == event['content_sha256']
                         and len(message['content'].encode()) == event['content_bytes'], 'Observation mismatch')
+                if version == VERSION:
+                    check_projection(event, action, renderer)
+                for old in event.get('masked_actions', []):
+                    require(memory and opening['profile']['memory'] == 'mask' and old in observations
+                            and old in memory.headers and old not in masked, 'Invalid masked action')
+                    masked.add(old)
                 observations[number] = (message['tool_call_id'], checksum)
                 action['observation'] = 'limitation' if event['withheld'] else 'prepared'
                 pending_action = None
@@ -75,7 +221,30 @@ def review(events):
             else:
                 require(action['outcome'] == 'pending', 'Duplicate tool outcome')
                 require(resources(event['result']) == event['resources'], 'Resource fingerprint mismatch')
-                action.update(outcome=event['outcome'], resources=len(event['resources']))
+                result = event['result']
+                outcome = ('input_error' if 'tool_error' in result else
+                           'success' if result.get('http_status') == 200 else 'http_error')
+                require(outcome == event['outcome'], 'Incorrect recorded tool outcome')
+                if opening:
+                    raw = action['raw']
+                    expected = raw if outcome == 'input_error' else json.loads(raw)
+                    require(expected == event['arguments'], 'Query differs from tool attempt')
+                header, recalled = '', None
+                if memory and outcome == 'success':
+                    cached = memory.lookup(action['name'], event['arguments'])
+                    if cached:
+                        require(not event['http'] and cached.result == result, 'Invalid replayed result')
+                        recalled = cached.action
+                    header = memory.remember(number, action['name'], event['arguments'], result)
+                require(event.get('coverage', '') == header and event.get('recalled_from') == recalled,
+                        'Memory attribution mismatch')
+                if outcome == 'success' and recalled is None:
+                    if action['operation'] == 'clinical_view':
+                        check_view(event, opening)
+                    elif action['operation'] == 'chart_review':
+                        check_review(event, opening)
+                action['header'] = header
+                action.update(outcome=outcome, resources=len(event['resources']), index=event['resources'], result=result)
         elif kind == 'model_request':
             number = event['call']
             require(number == len(requests)+1 and pending_call is None and pending_action is None,
@@ -84,6 +253,22 @@ def review(events):
             if event['final']:
                 require(not event['payload'].get('tools'), 'Final request advertised tools')
             require(fingerprint(event['payload']) == event['payload_sha256'], 'Provider payload mismatch')
+            if 'wire_bytes' in event:
+                require(event['wire_bytes'] == len(json.dumps(event['payload'], ensure_ascii=False).encode()),
+                        'Prepared request size mismatch')
+                require(0 < event['estimated_context'] <= opening['budgets']['context_max'],
+                        'Invalid context estimate')
+            if opening and serial and number == 1:
+                wire = event['payload']
+                instructions = wire.get('instructions') if 'instructions' in wire else wire['messages'][0]['content']
+                require(digest(instructions) == opening['instructions_sha256'], 'Instructions mismatch')
+                require(contains_opening(wire, opening['opening_sha256']), 'Opening packet mismatch')
+            if memory and serial:
+                sent = list(outputs(event['payload']))
+                for index_, (identity, checksum) in observations.items():
+                    expected = digest(memory.placeholder(index_)) if index_ in masked else checksum
+                    actual_id, content = sent[index_ - 1]
+                    require(actual_id == identity and digest(content) == expected, 'Memory projection mismatch')
             included = matched_actions(event['payload'], observations)
             require(included == event['observation_actions'], 'Observation attribution mismatch')
             pending_call = number
@@ -93,14 +278,24 @@ def review(events):
             turn, final, included = requests[pending_call]
             require((event['turn'],event['final']) == (turn,final), 'Provider correlation mismatch')
             if kind == 'model_response':
+                response = event['response']
+                require(event.get('usage') == (response.get('usage') if isinstance(response, dict) else None),
+                        'Provider usage mismatch')
                 require(included == event['observation_actions'], 'Response attribution mismatch')
                 for number in included:
                     actions[number]['acknowledged_calls'].append(pending_call)
             pending_call = None
+        if version == VERSION:
+            ledger.observe(event)
     require(end is not None, 'Incomplete trace. No terminal event')
     require(end['mode'] == 'agent' and end['run_id'] == run, 'Wrong terminal result')
     require((end['actions'],end['model_calls']) == (len(actions),len(requests)), 'Terminal counters disagree')
+    if version == VERSION and started:
+        require(ledger.active, 'Missing evidence inventory')
+        require(all(end.get(key) == value for key, value in ledger.summary(end).items()), 'Evidence summary mismatch')
     if end['status'] == 'completed':
+        if version == VERSION:
+            check_decisions(events, serial)
         require(end['stop_reason'] == (stopped or 'direct_answer'), 'Terminal reason mismatch')
         require(end['tool_budget_exhausted'] == (len(actions) == limit), 'Terminal budget mismatch')
         require(started and pending_action is None and pending_call is None, 'Incomplete successful run')
@@ -110,11 +305,13 @@ def review(events):
     summary = []
     for number, action in actions.items():
         has_evidence = (action['observation'] == 'prepared' and action['outcome'] == 'success'
-                        and bool(action['acknowledged_calls']) and action['resources'] > 0)
+                        and bool(action['acknowledged_calls']) and bool(action['represented']))
         summary.append(dict(action=number, turn=action['turn'], outcome=action['outcome'],
-                            retrieved_resources=action['resources'], observation=action['observation'],
+                            retrieved_resources=action['resources'], represented_resources=action['represented'],
+                            observation=action['observation'],
                             response_calls=action['acknowledged_calls'], evidence_in_request=has_evidence))
-    return dict(status=end['status'], stop_reason=end['stop_reason'], model_calls=len(requests), actions=summary)
+    return dict(trace_version=version, status=end['status'], stop_reason=end['stop_reason'],
+                model_calls=len(requests), actions=summary, audit=end.get('audit') if version == VERSION else None)
 
 
 def review_directory(directory):

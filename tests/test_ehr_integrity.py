@@ -70,6 +70,17 @@ class EhrIntegrityTests(unittest.TestCase):
         with self.assertRaises(InfrastructureError):
             access.execute('fhir_search',{'resource_type':'Observation','params':{'patient':'Patient/p'}})
 
+    def test_rejected_page_cannot_escape_in_audit_or_authorise_pagination(self):
+        other = {'resourceType': 'Observation', 'id': 'foreign-marker',
+                 'subject': {'reference': 'Patient/another'}}
+        link = 'http://127.0.0.1:8088/fhir?_getpages=fixture'
+        access = FhirAccess(self.bundle, transport=lambda url, timeout: (200, search([other], link)))
+        with self.assertRaises(InfrastructureError):
+            access.execute('fhir_search', {'resource_type': 'Observation', 'params': {'patient': 'Patient/p'}})
+        self.assertEqual(len(access.audit), 1)
+        self.assertNotIn('foreign-marker', repr(access.audit))
+        self.assertNotIn(link, access.next_links)
+
     def test_duplicate_snapshot_identity_rejected(self):
         self.bundle['entry'].append(copy.deepcopy(self.bundle['entry'][1]))
         with self.assertRaises(ValueError):

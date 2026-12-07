@@ -14,11 +14,12 @@ def config():
                        reasoning_effort='', api_style='chat_completions')
 
 
-def check_identity():
-    with build_opener(ProxyHandler({}), NoRedirect).open(BASE + '/models', timeout=5) as response:
+def check_identity(connection=None):
+    connection = connection or config()
+    with build_opener(ProxyHandler({}), NoRedirect).open(connection.base_url + '/models', timeout=5) as response:
         ids = [entry['id'] for entry in json.load(response)['data']]
-    if MODEL not in ids:
-        raise ValueError('Local server does not advertise ' + MODEL)
+    if connection.model not in ids:
+        raise ValueError('Local server does not advertise ' + connection.model)
 
 
 def check_reply(choice, expected, stage):
@@ -46,15 +47,16 @@ def check_reply(choice, expected, stage):
                      f'expected={expected!a} received={text[:96]!a}')
 
 
-def probe(*, tools=True):
-    check_identity()
-    client = ChatModel(config())
+def probe(*, tools=True, connection=None):
+    connection = connection or config()
+    check_identity(connection)
+    client = ChatModel(connection)
 
     def complete(messages, **extra):
         payload = client.prepare(dict(model=client.config.model, messages=messages, temperature=0,
                                       max_tokens=512, **extra))
         result = client.complete(payload, timeout=180)
-        if result.get('model') != MODEL or len(result['choices']) != 1:
+        if result.get('model') != connection.model or len(result['choices']) != 1:
             raise ValueError('Unexpected model or choice count')
         usage = result.get('usage') or {}
         details = usage.get('completion_tokens_details') or {}

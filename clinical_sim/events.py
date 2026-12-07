@@ -7,8 +7,9 @@ import time
 import uuid
 
 from .evidence import digest
+from .provenance import EvidenceLedger
 
-VERSION = 2
+VERSION = 3
 ACTORS = {
     'workspace_context': 'host', 'started': 'harness', 'mcp_connected': 'gateway',
     'graph_node': 'harness', 'context_growth': 'harness', 'model_request': 'harness',
@@ -52,6 +53,7 @@ class RunLog:
         self.origin = time.monotonic_ns()
         self.sequence = self.calls = self.actions = 0
         self.closed = False
+        self.ledger = EvidenceLedger()
 
     def emit(self, kind, **data):
         if self.closed:
@@ -70,6 +72,7 @@ class RunLog:
         self.calls += int(kind == 'model_request')
         self.actions += int(kind == 'tool_attempt')
         self.closed = kind == 'finished'
+        self.ledger.observe(event)
         self.notify(event)
 
     def finish(self, **result):
@@ -77,6 +80,8 @@ class RunLog:
             raise RuntimeError('Run already finished')
         result = dict(result, run_id=self.id)
         if result.get('mode') == 'agent':
+            if self.ledger.active:
+                result.update(self.ledger.summary(result))
             result.update(actions=self.actions, model_calls=self.calls)
             result.setdefault('elapsed_seconds', round((time.monotonic_ns()-self.origin)/1e9, 3))
         path = self.directory/'result.json'

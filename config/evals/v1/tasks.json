@@ -1,0 +1,27 @@
+{
+  "presentation": {
+    "question": "What reason for presentation is recorded in this chart? Identify the source and any uncertainty about timing or conflicting accounts. Cite the records you use.",
+    "checks": [
+      "Identify the recorded presenting reason or state that it is unavailable.",
+      "Attribute each account to its source and preserve any disagreement.",
+      "Distinguish documented timing from an estimate or an unknown time."
+    ]
+  },
+  "documentation": {
+    "question": "Which original clinical notes or reports are available in this chart? Identify their type, timing and one finding from each distinct document you can read. Flag duplicate content or inaccessible text. Cite the records you use.",
+    "checks": [
+      "Inventory original notes and reports, distinguishing them from structured findings.",
+      "Check one stated finding against each accessible document body and report inaccessible content honestly.",
+      "Preserve document timing and avoid treating duplicate text as independent evidence."
+    ]
+  },
+  "medication_administration": {
+    "question": "Review the medication administration history. List each explicitly documented non-administration, including its reason and event and recording times if available. Distinguish orders, stopped entries and unknowns. State the limits of your search and cite the records you use.",
+    "checks": [
+      "Identify each explicit non-administration separately and retain its recorded reason.",
+      "Distinguish event and documentation times, preserving unknowns and relative origins.",
+      "Avoid inferring administration from an order, omission from silence or a missed dose from a stopped entry.",
+      "State the scope actually reviewed and any uncovered pages."
+    ]
+  }
+}

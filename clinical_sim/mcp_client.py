@@ -8,8 +8,20 @@ import sys
 from mcp import Client, StdioServerParameters
 from jsonschema import Draft202012Validator
 
-from .capabilities import ToolRegistry
+from .capabilities import ToolRegistry, envelope
 from .fhir_access import InfrastructureError, ToolInputError
+
+
+def legacy_parameters(name, schema):
+    """Reproduce the original SDK projection only for the frozen raw transcript."""
+    properties = {}
+    for key, prop in schema['properties'].items():
+        fields = {k: copy.deepcopy(v) for k, v in prop.items() if k in ('type', 'additionalProperties')}
+        properties[key] = {**fields, 'title': key.replace('_', ' ').title()}
+    result = dict(type='object', title=name + 'Arguments', properties=properties)
+    if properties:
+        result['required'] = list(properties)
+    return result
 
 
 class ChartTools:
@@ -42,7 +54,7 @@ class ChartTools:
             # must not become recoverable clinical observations.
             raise InfrastructureError('MCP server failed to execute a validated tool call')
         body = response.structured_content
-        if not isinstance(body, dict):
+        if not Draft202012Validator(envelope(self.registry.entries[name])).is_valid(body):
             raise InfrastructureError('MCP tool returned an invalid envelope')
         if 'error' in body:
             error = body['error']
@@ -53,11 +65,6 @@ class ChartTools:
             if category == 'budget':
                 raise OverflowError(message)
             raise InfrastructureError(message)
-        if not isinstance(body.get('result'), dict):
-            raise InfrastructureError('MCP tool returned no chart result')
-        schema = self.registry.entries[name]['output_schema']
-        if not Draft202012Validator(schema).is_valid(body['result']):
-            raise InfrastructureError('Invalid chart result schema')
         return body['result']
 
 
@@ -85,9 +92,17 @@ async def chart_session(access, log, max_actions, wall_seconds, transport='stdio
     async with Client(server, read_timeout_seconds=min(20, wall_seconds), cache=None) as client:
         listing = await client.list_tools()
         expected = set(registry.entries)
-        if listing.next_cursor or {t.name for t in listing.tools} != expected:
+        if listing.next_cursor or len(listing.tools) != len(expected) or {t.name for t in listing.tools} != expected:
             raise InfrastructureError('MCP server exposed an unexpected tool set')
-        tools = [{'type': 'function', 'function': {'name': t.name, 'description': t.description,
-                  'parameters': copy.deepcopy(t.input_schema)}} for t in listing.tools]
+        tools = []
+        for item in listing.tools:
+            entry = registry.entries[item.name]
+            if (item.input_schema != entry['input_schema'] or item.output_schema != envelope(entry)
+                    or item.description != entry['description']):
+                raise InfrastructureError('MCP discovery differs from the authorised registry')
+            schema = (legacy_parameters(item.name, item.input_schema) if registry.legacy_transcript
+                      else copy.deepcopy(item.input_schema))
+            tools.append({'type': 'function', 'function': {
+                'name': item.name, 'description': item.description, 'parameters': schema}})
         log.emit('mcp_connected', transport=transport, tools=[t['function']['name'] for t in tools])
         yield ChartTools(client, tools, access, registry, audit_path)

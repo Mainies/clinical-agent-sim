@@ -1,0 +1,163 @@
+{
+  "resourceType": "Bundle",
+  "type": "collection",
+  "entry": [
+    {
+      "fullUrl": "https://example.invalid/fhir/Patient/example-a",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "example-a"
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/MedicationRequest/example-a-rx",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "example-a-rx",
+        "subject": {
+          "reference": "Patient/example-a"
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "text": "Example medicine A"
+        }
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/Encounter/example-a-visit",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "example-a-visit",
+        "subject": {
+          "reference": "Patient/example-a"
+        },
+        "status": "finished",
+        "reasonCode": [
+          {
+            "text": "Cough"
+          }
+        ],
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        }
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/Observation/example-a-symptom",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "example-a-symptom",
+        "subject": {
+          "reference": "Patient/example-a"
+        },
+        "status": "final",
+        "code": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "10154-3",
+              "display": "Chief complaint Narrative - Reported"
+            }
+          ],
+          "text": "Chief complaint"
+        },
+        "valueString": "Headache"
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/DocumentReference/example-a-note",
+      "resource": {
+        "resourceType": "DocumentReference",
+        "id": "example-a-note",
+        "subject": {
+          "reference": "Patient/example-a"
+        },
+        "status": "current",
+        "type": {
+          "text": "Visit note"
+        },
+        "date": "2024-01-01T12:00:00Z",
+        "content": [
+          {
+            "attachment": {
+              "contentType": "text/plain",
+              "data": "U3ludGhldGljIHZpc2l0IG5vdGUuIFRoZSBwYXRpZW50IHJlcG9ydHMgYSBoZWFkYWNoZSBhbmQgZGVuaWVzIGNvdWdoLg=="
+            }
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/DiagnosticReport/example-a-report",
+      "resource": {
+        "resourceType": "DiagnosticReport",
+        "id": "example-a-report",
+        "subject": {
+          "reference": "Patient/example-a"
+        },
+        "status": "amended",
+        "code": {
+          "text": "Examination report"
+        },
+        "presentedForm": [
+          {
+            "contentType": "text/plain",
+            "data": "U3ludGhldGljIGFtZW5kZWQgcmVwb3J0LiBUZW1wZXJhdHVyZSB3YXMgbm90IG1lYXN1cmVkLg=="
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/MedicationAdministration/example-a-one",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "example-a-one",
+        "subject": {
+          "reference": "Patient/example-a"
+        },
+        "status": "not-done",
+        "medicationCodeableConcept": {
+          "text": "Example medicine A"
+        },
+        "effectiveDateTime": "2024-01-01T08:00:00Z",
+        "statusReason": [
+          {
+            "text": "Declined"
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/MedicationAdministration/example-a-two",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "example-a-two",
+        "subject": {
+          "reference": "Patient/example-a"
+        },
+        "status": "stopped",
+        "medicationCodeableConcept": {
+          "text": "Example medicine A"
+        },
+        "effectiveDateTime": "2024-01-01T10:00:00Z"
+      }
+    },
+    {
+      "fullUrl": "https://example.invalid/fhir/MedicationAdministration/example-a-three",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "example-a-three",
+        "subject": {
+          "reference": "Patient/example-a"
+        },
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "Example medicine A"
+        },
+        "effectiveDateTime": "2024-01-01T12:00:00Z"
+      }
+    }
+  ]
+}

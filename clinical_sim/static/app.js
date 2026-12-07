@@ -72,7 +72,7 @@ const ChartFormat = (() => {
     if (d.patientInstruction) lines.push(d.patientInstruction);
     return lines.filter(Boolean);
   }
-  function recordLines(r) {
+  function recordLines(r, {includeOffsets = true} = {}) {
     const lines = [r.resourceType, r.status && `Status: ${r.status}`, r.intent && `Intent: ${r.intent}`,
       concept(r.clinicalStatus) && `Clinical status: ${concept(r.clinicalStatus)}`,
       concept(r.verificationStatus) && `Verification: ${concept(r.verificationStatus)}`,
@@ -81,7 +81,7 @@ const ChartFormat = (() => {
       (r.effectiveDateTime || period(r.effectivePeriod)) && `Effective: ${r.effectiveDateTime || period(r.effectivePeriod)}`,
       ...[].concat(r.statusReason || []).map(x => `Status reason: ${concept(x)}`),
       ...(r.dosageInstruction || []).flatMap(dosage), ...(r.dosage ? dosage(r.dosage) : []),
-      relativeTime(r),
+      includeOffsets && relativeTime(r),
       ...(r.extension || []).filter(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/time-assurance').map(e => e.valueString),
       ...(r.note || []).map(x => x.text)].filter(Boolean);
     for (const reaction of r.reaction || []) {
@@ -148,7 +148,187 @@ const ChartFormat = (() => {
     return r.resourceType === 'Observation' && r.category?.some(category => category.coding?.some(c =>
       c.system === 'http://terminology.hl7.org/CodeSystem/observation-category' && ['survey','exam','social-history'].includes(c.code)));
   }
-  return {concept, period, value, recordLines, resultStatus, reportText, citationTarget, relativeTime, patientDetails, admissionDetails, isClinicalFinding};
+  // Older running servers may still lack the shared section index.
+  function legacySection(r) {
+    switch (r.resourceType) {
+      case 'Patient': return 'patient';
+      case 'Encounter': return 'encounters';
+      case 'Observation': return isClinicalFinding(r) ? 'findings' : 'results';
+      case 'Condition': case 'AllergyIntolerance': return 'problems';
+      case 'Medication': case 'MedicationRequest': case 'MedicationAdministration': case 'MedicationStatement': return 'medications';
+      case 'DiagnosticReport': return 'imaging';
+      case 'DocumentReference':
+        if (r.description === 'Demographics') return 'patient';
+        return r.description === 'Chart scope and provenance' ? 'other' : 'notes';
+      default: return 'other';
+    }
+  }
+
+  const sections = {patient:'Patient details', encounters:'Visits', findings:'Clinical findings',
+    problems:'Problems & allergies', medications:'Medications', results:'Results',
+    imaging:'Reports', notes:'Documentation', other:'Other records'};
+  function resourceRef(r) { return `${r.resourceType}/${r.id}`; }
+  function title(r) {
+    return r.description || concept(r.code) || concept(r.type?.[0] || r.type)
+      || r.content?.[0]?.attachment?.title || r.resourceType;
+  }
+  function referenceDetails(r) {
+    const sourceRanges = r.referenceRange || [];
+    const qualified = sourceRanges.length > 1 || sourceRanges.some(range =>
+      Object.keys(range).some(key => !['low','high','text','id'].includes(key)));
+    const ranges = qualified ? ['Multiple or qualified reference ranges. Open the source FHIR record for details.']
+      : sourceRanges.map(x => [x.text, x.low && `Lower ${quantity(x.low)}`,
+        x.high && `Upper ${quantity(x.high)}`].filter(Boolean).join(', '));
+    const flags = (r.interpretation || []).map(concept);
+    const notes = (r.note || []).map(n => n.text).filter(text => text?.startsWith('Source flag:'));
+    return [...ranges, ...flags, ...notes].filter(Boolean).join('\n');
+  }
+  function observedTime(r) {
+    return [relativeTime(r), r.effectiveDateTime || r.effectiveInstant || period(r.effectivePeriod),
+      r.issued && `Issued: ${r.issued}`, timeAssurance(r)].filter(Boolean).join('\n');
+  }
+  function timeAssurance(r) {
+    return r.extension?.find(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/time-assurance')?.valueString;
+  }
+  // Sort only comparable observation times. Never substitute issue, documentation,
+  // or retrieval time, and keep untimed observations together at the end.
+  function observationOrder(records) {
+    const scales = new Set();
+    const rows = records.map(r => {
+      const hour = r.extension?.find(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/observed-hour')?.valueDecimal;
+      if (Number.isFinite(hour)) { scales.add('relative'); return {r, time:hour}; }
+      const iso = r.effectiveDateTime || r.effectiveInstant;
+      if (iso && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(iso) && Number.isFinite(Date.parse(iso))) {
+        scales.add('absolute');
+        return {r, time:Date.parse(iso)};
+      }
+      return {r, time:-Infinity};
+    });
+    return scales.size === 1 ? rows.sort((a,b) => b.time - a.time).map(row => row.r) : null;
+  }
+  // Build from visible fields once per successful chart load. Never index raw JSON,
+  // encoded attachments, hidden construction fields, or another patient's chart.
+  function chartIndex(chart) {
+    const resources = new Map(chart.resources.map(r => [resourceRef(r), r]));
+    // A view is another way to inspect a source, never an independent record.
+    const views = new Map();
+    const viewNames = ['presentation','documentation','medication_administration'];
+    for (const name of [...viewNames,'recent_documents','medication_review','lab_trends']) {
+      const directory = viewNames.includes(name) ? chart.views : chart.operations;
+      for (const [position,row] of (directory?.[name] || []).entries()) {
+        const source = resources.get(row.ref);
+        if (!source || (row.version != null && row.version !== source.meta?.versionId)) continue;
+        if (!views.has(row.ref)) views.set(row.ref,{});
+        views.get(row.ref)[name] = {...row, position};
+      }
+    }
+    const attachments = new Map();
+    for (const a of chart.decoded_attachments || []) {
+      const texts = attachments.get(a.resource) || [];
+      texts.push(a.text);
+      attachments.set(a.resource, texts);
+    }
+    return chart.resources.map(r => {
+      const ref = resourceRef(r);
+      const section = chart.sections?.[ref] || legacySection(r);
+      const med = resources.get(r.medicationReference?.reference);
+      const label = concept(r.medicationCodeableConcept) || concept(med?.code) || r.medicationReference?.display || title(r);
+      const shared = views.get(ref) || {};
+      // Keep the view's explicit distinction between event and documentation clocks.
+      const sourceRows = viewNames.map(name => shared[name]).filter(Boolean);
+      const hasOffsets = sourceRows.some(row => row.fields.some(f => f.label.endsWith(' offset')));
+      const lines = recordLines(r,{includeOffsets:!hasOffsets}).slice(1).filter(line => line !== 'Status: unknown');
+      const text = (attachments.get(ref) || []).join('\n\n');
+      if (r.resourceType === 'Observation') {
+        lines.unshift(value(r), referenceDetails(r), r.issued && `Issued: ${r.issued}`, r.effectiveInstant);
+      } else if (r.resourceType === 'DocumentReference') {
+        lines.push(r.date, ...(r.author || []).map(a => a.display), text);
+      } else if (r.resourceType === 'DiagnosticReport') {
+        lines.push(reportText(r, text));
+      } else if (r.resourceType === 'Patient') {
+        const info = patientDetails(chart.resources, chart.decoded_attachments);
+        lines.push(...[...info.rows, ...info.identifiers, ...info.contact].map(row => row.join(': ')));
+      } else if (r.resourceType === 'Encounter') {
+        lines.push(...admissionDetails(r).map(row => row.join(': ')));
+      }
+      const descriptions = sourceRows.flatMap(row =>
+        [row.title !== label && row.title, row.status && `Status: ${row.status}`, ...row.fields.map(f => `${f.label}: ${f.value}`)]);
+      const detail = [...new Set([...descriptions,...lines].filter(Boolean))].join('\n');
+      return {r, ref, section, label, detail, shared};
+    });
+  }
+  function viewEntries(index, name) {
+    return index.filter(e => e.shared[name]).sort((a,b) => a.shared[name].position - b.shared[name].position);
+  }
+  function documents(index) {
+    const docs = viewEntries(index,'documentation');
+    // Keep original notes accessible even on servers without the view index.
+    const fallback = docs.concat(index.filter(e => e.section === 'notes' && !e.shared.documentation));
+    return viewEntries(index,'recent_documents').concat(fallback.filter(e => !e.shared.recent_documents));
+  }
+  function filterRows(entries, name, query) {
+    // Match common clinical case folds used by the gateway, including both micro signs.
+    const fold = text => text.toLowerCase().replaceAll('µ','μ').replaceAll('ß','ss').replaceAll('ς','σ');
+    const term = fold(query.trim());
+    if (!term) return entries;
+    return entries.filter(entry => {
+      const row = entry.shared[name];
+      if (!row) return fold(entry.label).includes(term);
+      return [row.title, row.status, ...row.fields.flatMap(f => [f.label,f.value])]
+        .some(text => text && fold(text).includes(term));
+    });
+  }
+  function medicationGroups(index) {
+    const groups = [
+      ['MedicationAdministration','Administration records'],
+      ['MedicationRequest','Orders'],
+      ['MedicationStatement','Medication history'],
+      ['Medication','Definitions']
+    ];
+    return groups.map(([type,label]) => ({
+      type, label, entries:index.filter(e => e.r.resourceType === type)
+        .sort((a,b) => (a.shared.medication_administration?.position ?? Infinity)
+          - (b.shared.medication_administration?.position ?? Infinity))
+    }));
+  }
+  function searchChart(index, query) {
+    const term = query.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!term) return [];
+    const hits = [];
+    for (const entry of index) {
+      const text = entry.detail.replace(/\s+/g, ' ');
+      const pos = text.toLowerCase().indexOf(term);
+      if (pos < 0 && !entry.label.toLowerCase().includes(term)) continue;
+      const from = Math.max(0, pos - 55), to = Math.max(150, pos + term.length + 75);
+      hits.push({...entry, snippet:(from ? '…' : '') + text.slice(from,to) + (to < text.length ? '…' : '')});
+    }
+    return hits;
+  }
+  function patientMatches(cases, query) {
+    const term = query.trim().toLowerCase();
+    return cases.filter(c => c.label.toLowerCase().includes(term));
+  }
+  function citationLabel(status) {
+    return ({initial:'Initial chart context', retrieved:'Retrieved this turn', carried:'From earlier chart evidence',
+      directory_only:'Document listing only, content not retrieved', view_only:'Chart excerpt, open original',
+      earlier_only:'Earlier evidence only, absent from answer context', chart_only:'Chart only', wrong_version:'Different chart version', unresolved:'Unmatched citation',
+      unknown:'Evidence access unknown'})[status] || 'Evidence access unknown';
+  }
+  function viewActivity(event) {
+    if (!['clinical_view','chart_review','presentation'].includes(event.name)) return null;
+    const label = ({presentation:'Presentation', documentation:'Document directory',
+      medication_administration:'Administration records', recent_documents:'Recent documents',
+      medication_review:'Order review', lab_trends:'Laboratory trends'})[event.name === 'presentation' ? 'presentation' : event.arguments?.view] || 'Chart view';
+    const page = event.result?.view;
+    if (!page) return {label, detail:'Unavailable'};
+    const count = page.rows.length;
+    const more = page.next_offset != null ? ' · more available' : '';
+    return {label, detail:`${count} of ${page.total} rows${more}`};
+  }
+  return {concept, period, value, recordLines, resultStatus, reportText, citationTarget, relativeTime,
+    patientDetails, admissionDetails, isClinicalFinding, sections, resourceRef, title, referenceDetails,
+    observedTime, observationOrder, timeAssurance, chartIndex, viewEntries, documents, medicationGroups,
+    searchChart, filterRows, patientMatches, citationLabel, viewActivity};
 })();
 if (typeof module !== 'undefined') module.exports = ChartFormat;
 
@@ -161,7 +341,7 @@ if (typeof document !== 'undefined' && window.location.protocol === 'file:') {
   panel.append(heading, description, link); document.body.replaceChildren(panel);
 } else if (typeof document !== "undefined") {
 const $ = (id) => document.getElementById(id);
-const state = {chart: null, status: null, tab: 'overview', active: null, cursor: 0, answer: '', timer: null, chartRequest: 0, loadedCase: null, switching: false};
+const state = {chart: null, index: [], status: null, tab: 'overview', active: null, cursor: 0, answer: '', timer: null, chartRequest: 0, loadedCase: null, switching: false, submitting: false};
 const node = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e; };
 
 async function api(path, body) {
@@ -172,11 +352,11 @@ async function api(path, body) {
   return data;
 }
 function error(message) { $('global-error').textContent = message; $('global-error').hidden = !message; }
-function resourceRef(r) { return `${r.resourceType}/${r.id}`; }
 function decoded(r) { return state.chart.decoded_attachments.filter(x => x.resource === resourceRef(r)).map(x => x.text).join('\n\n'); }
 function bodyOnly(text) { return text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : text; }
-const {concept, period, value, recordLines, resultStatus, reportText, citationTarget, relativeTime, patientDetails, admissionDetails, isClinicalFinding} = ChartFormat;
-function title(r) { return r.description || concept(r.code) || concept(r.type?.[0] || r.type) || r.resourceType; }
+const {concept, value, recordLines, resultStatus, reportText, citationTarget, relativeTime, patientDetails,
+  admissionDetails, sections, resourceRef, title, referenceDetails, observedTime, observationOrder, timeAssurance, chartIndex, searchChart,
+  patientMatches, citationLabel, viewActivity, viewEntries, documents, medicationGroups, filterRows} = ChartFormat;
 function noteText(r) {
   const text = decoded(r);
   if (!text) return 'Note text is unavailable. Open the source record for attachment details.';
@@ -197,8 +377,7 @@ function recordCard(r) {
   wrap.append(heading);
   // Storage types and placeholder FHIR statuses belong in the source record.
   // Keep all meaningful clinical statuses and recorded treatment details visible.
-  const timingAssurance = r.extension?.find(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/time-assurance')?.valueString;
-  const lines = recordLines(r).filter(line => line !== r.resourceType && line !== 'Status: unknown' && line !== timingAssurance);
+  const lines = recordLines(r).filter(line => line !== r.resourceType && line !== 'Status: unknown');
   if (r.resourceType === 'Encounter' && !r.period?.start && !r.period?.end) lines.push('Admission / visit dates not recorded.');
   if (r.resourceType === 'Patient') lines.push(r.gender || '', r.birthDate ? `Date of birth: ${r.birthDate}` : '');
   wrap.append(node('p', 'note-text', lines.filter(Boolean).join('\n')));
@@ -212,7 +391,12 @@ function rawButton(r) {
 function openResource(ref) {
   const r = state.chart?.resources.find(r => resourceRef(r) === ref);
   if (!r) { error('That citation does not match a resource displayed in this chart.'); return; }
-  $('resource-title').textContent = ref;
+  const entry = state.index.find(item => item.ref === ref);
+  const heading = entry.label;
+  $('resource-title').textContent = heading;
+  $('resource-title').dataset.ref = ref;
+  $('source-raw').open = false;
+  $('source-content').replaceChildren(node('p','small muted',ref),node('p','source-text',entry.detail || 'See the FHIR resource below.'));
   $('resource-json').textContent = JSON.stringify(r, null, 2);
   const preview = $('projection');
   preview.open = false;
@@ -223,25 +407,33 @@ function openResource(ref) {
     if (state.status.selected_case) query.set('case_id', state.status.selected_case);
     try {
       const result = await api('/api/record-preview?' + query);
-      if ($('resource-title').textContent === ref) $('projection-text').textContent = result.text;
-    } catch { if ($('resource-title').textContent === ref) $('projection-text').textContent = 'Preview unavailable'; }
+      if ($('resource-title').dataset.ref === ref) $('projection-text').textContent = result.text;
+    } catch { if ($('resource-title').dataset.ref === ref) $('projection-text').textContent = 'Preview unavailable'; }
   };
   $('resource-dialog').showModal();
 }
-function section(r, showTitle = true) {
-  const wrap = node('section', 'chart-section');
-  const heading = node('div', 'section-heading');
-  if (showTitle) heading.append(node('h3', '', title(r)));
-  heading.append(rawButton(r));
-  wrap.append(heading, node('p', 'note-text', noteText(r)));
-  return wrap;
-}
-function documentCard(r) {
+function documentCard(entry) {
+  const {r,shared} = entry, row = shared.recent_documents || shared.documentation;
+  const report = r.resourceType === 'DiagnosticReport';
   const details = node('details', 'doc-card');
-  const summary = node('summary', '', title(r));
-  const metadata = [r.date && `Recorded: ${r.date}`, ...(r.author || []).map(a => a.display)].filter(Boolean);
+  const summary = node('summary', '', row?.title || title(r));
+  const detailLabels = ['Attachment','Format','Author','Encounter'];
+  const basis = row?.fields.find(f => f.label === 'Sorted by')?.value;
+  if (basis !== 'Attachment created') detailLabels.push('Attachment created');
+  if (basis !== 'No sortable document time') detailLabels.push('Sorted by');
+  const fields = row ? row.fields.filter(f => !shared.recent_documents || !detailLabels.includes(f.label))
+    .map(f => `${f.label}: ${f.value}`) : [r.date && `Recorded: ${r.date}`];
+  const metadata = [report ? 'Report' : 'Document', row?.status || r.status,
+    ...(r.author || []).map(a => a.display), ...fields].filter(Boolean);
   if (metadata.length) summary.append(node('span', 'document-meta', metadata.join(' · ')));
-  details.append(summary, node('p', 'note-text', noteText(r)), rawButton(r));
+  details.append(summary);
+  if (shared.recent_documents) {
+    const extra = row.fields.filter(f => detailLabels.includes(f.label));
+    if (extra.length) details.append(fieldList(extra.map(f => [f.label,f.value])));
+  }
+  details.append(node('p', 'note-text', report ? reportText(r, decoded(r)) : noteText(r)));
+  for (const ref of r.result || []) details.append(referenceButton(ref));
+  details.append(rawButton(r));
   return details;
 }
 function fieldList(rows) {
@@ -263,106 +455,402 @@ function patientSourceDetails(info) {
   if (info.text) details.append(node('p', 'note-text', info.text));
   return details;
 }
+function goToSection(tab) {
+  state.tab = tab;
+  $('chart-query').value = '';
+  renderChart();
+  $('chart-heading').focus({preventScroll:true});
+}
+function sectionLink(tab, label) {
+  const link = node('button', 'text-button patient-details-link', label);
+  link.addEventListener('click', () => goToSection(tab));
+  return link;
+}
+function recordLink(entry, text, category) {
+  const button = node('button','record-link');
+  button.append(node('strong','',entry.label));
+  if (category) button.append(node('span','record-category',category));
+  if (text) button.append(node('span','record-excerpt',text));
+  button.addEventListener('click', () => openResource(entry.ref));
+  return button;
+}
+function viewTitle(entry, name) {
+  const text = entry.shared[name]?.title;
+  return text && text !== entry.r.medicationReference?.reference ? text : entry.label;
+}
+function viewCard(entry, name) {
+  const row = entry.shared[name];
+  const card = node('section','chart-section view-card'), heading = node('div','section-heading');
+  heading.append(node('h4','',viewTitle(entry,name)), rawButton(entry.r));
+  const fields = row.fields.map(f => [f.label, f.value]);
+  if (row.status) fields.unshift(['Record status',row.status]);
+  card.append(heading,fieldList(fields));
+  return card;
+}
+function renderOverview(container, docs) {
+  const info = patientDetails(state.chart.resources, state.chart.decoded_attachments);
+  const left = node('div','overview-column'), right = node('div','overview-column');
+  const details = detailSection('Patient details', info.rows);
+  details.append(sectionLink('patient','View patient details'));
+  left.append(details);
+  const visits = state.index.filter(e => e.section === 'encounters');
+  if (visits.length === 1) {
+    const rows = admissionDetails(visits[0].r).filter(([,text]) => !/^(?:Admission type |Date )?not recorded$/i.test(text));
+    if (rows.length) {
+      const visit = detailSection($('encounter-tab-label').textContent === 'Admission' ? 'Admission' : 'Visit', rows);
+      visit.append(sectionLink('encounters','View visit details'));
+      left.append(visit);
+    }
+  }
+  const presenting = viewEntries(state.index,'presentation');
+  const selectedVisit = state.chart.snapshot_info?.encounter_reference;
+  const belongsToVisit = entry => selectedVisit &&
+    (entry.ref === selectedVisit || entry.r.encounter?.reference === selectedVisit);
+  const selected = presenting.filter(belongsToVisit);
+  const shown = selected.length ? selected : presenting.slice(0,3);
+  const remaining = presenting.filter(entry => !shown.includes(entry));
+  if (state.chart.views?.presentation) {
+    const section = node('section','overview-group');
+    section.append(node('h3','group-title','Presentation'));
+    for (const entry of shown) section.append(viewCard(entry,'presentation'));
+    if (remaining.length) {
+      const more = node('details','more-presentations');
+      more.append(node('summary','',`Show remaining presentation records (${remaining.length})`));
+      for (const entry of remaining) more.append(viewCard(entry,'presentation'));
+      section.append(more);
+    }
+    if (!presenting.length) section.append(node('p','empty-inline','No presenting complaint or triage record identified. Check the visit and original documentation.'));
+    right.append(section);
+  }
+  const notes = node('section','overview-group');
+  notes.append(node('h3','group-title',`Documentation (${docs.length})`));
+  for (const entry of docs.slice(0,5)) notes.append(documentCard(entry));
+  if (docs.length > 5) notes.append(sectionLink('notes',`View all documentation (${docs.length})`));
+  if (!docs.length) notes.append(node('p','empty-inline','No original notes or reports available in this chart.'));
+  if (docs[0]?.shared.recent_documents) right.prepend(notes);
+  else right.append(notes);
+  const findings = state.index.filter(e => e.section === 'findings' && !e.shared.presentation);
+  if (findings.length) {
+    const list = node('section','overview-group');
+    list.append(node('h3','group-title',presenting.length ? 'Other clinical findings' : 'Clinical findings'));
+    for (const entry of findings.slice(0,5)) {
+      const status = entry.r.status !== 'unknown' && entry.r.status;
+      list.append(recordLink(entry, [status, value(entry.r)].filter(Boolean).join(' · ')));
+    }
+    list.append(sectionLink('findings','View all clinical findings'));
+    right.append(list);
+  }
+  if (!findings.length) {
+    const available = node('section','overview-group');
+    available.append(node('h3','group-title','Available records'));
+    for (const key of ['problems','medications','results','imaging','other']) {
+      const count = state.index.filter(e => e.section === key).length;
+      if (count) available.append(sectionLink(key,`${sections[key]} (${count})`));
+    }
+    if (available.children.length > 1) right.append(available);
+  }
+  container.append(left, right);
+}
+// Ordering, grouping, and medication link evidence come from the shared operation.
+// Filtering only hides rows. Never recompute a count or infer a missing dose here.
+function filteredList(container, entries, name, label, draw) {
+  const bar = node('div','review-filter'), caption = node('label','',label);
+  const input = node('input'), count = node('span','review-count'), body = node('div');
+  input.type = 'search';
+  input.maxLength = 128;
+  input.autocomplete = 'off';
+  count.setAttribute('role','status');
+  caption.append(input);
+  bar.append(caption,count);
+  container.append(bar,body);
+  function update() {
+    const visible = filterRows(entries,name,input.value);
+    count.textContent = `${visible.length} of ${entries.length} records`;
+    body.replaceChildren();
+    if (visible.length) draw(body,visible);
+    else body.append(node('p','empty-inline','No matching records. Clear the filter to see the full list.'));
+  }
+  input.addEventListener('input',update);
+  update();
+}
+function reviewTable(container, entries, name) {
+  const labs = name === 'lab_trends';
+  const wrap = node('div','table-wrap'), table = node('table','review-table');
+  const head = table.createTHead().insertRow(), body = table.createTBody();
+  const sources = new Map(state.index.map(entry => [entry.ref,entry]));
+  table.setAttribute('aria-label',labs ? 'Laboratory trends' : 'Orders and administration records');
+  for (const text of labs ? ['Test / status','Result','Timing'] : ['Medication / status','Details','Timing and order link']) {
+    const cell = node('th','',text);
+    cell.scope = 'col';
+    head.append(cell);
+  }
+  let previousSeries;
+  for (const entry of entries) {
+    const row = entry.shared[name], tr = body.insertRow();
+    const title = tr.insertCell(), details = tr.insertCell(), clock = tr.insertCell();
+    const order = entry.r.resourceType === 'MedicationRequest';
+    const series = row.fields.find(f => f.label === 'Series')?.value;
+    if (order || (labs && series !== previousSeries)) tr.className = 'review-start';
+    previousSeries = series;
+    if (!labs) title.append(node('span','record-kind',order ? 'Order' : 'Administration record'));
+    const link = node('button','lab-name',viewTitle(entry,name));
+    link.setAttribute('aria-label','Open source record for '+link.textContent+' ('+entry.ref+')');
+    link.addEventListener('click',() => openResource(entry.ref));
+    title.append(link);
+    if (row.status) title.append(node('p','result-status',row.status));
+    for (const {label,value} of row.fields) {
+      if (['Code','Series','Encounter'].includes(label)) {
+        // The exact identifier remains inspectable without crowding each measurement.
+        let more = title.querySelector('details');
+        if (!more) {
+          more = node('details','series-details');
+          more.append(node('summary','','Identifiers'));
+          title.append(more);
+        }
+        more.append(node('div','',label+' · '+value));
+        continue;
+      }
+      const target = /^(Effective|Issued|Authored|Order link|Timing|Observed|Available)| offset$/i.test(label) ? clock : details;
+      const line = node('div','review-field');
+      if (label === 'Order link' && sources.has(value)) {
+        const order = node('button','lab-name','Open linked order');
+        order.title = value;
+        order.addEventListener('click',() => openResource(value));
+        line.append(order);
+      } else if (label === 'Result') line.append(node('strong','',value));
+      else line.append(node('span','review-label',label+' '),document.createTextNode(value));
+      target.append(line);
+    }
+    if (!clock.children.length) clock.textContent = '—';
+  }
+  wrap.append(table);
+  container.append(wrap);
+}
+function renderMedications(container) {
+  const groups = medicationGroups(state.index);
+  const review = viewEntries(state.index,'medication_review');
+  if (review.length) groups.unshift({type:'medication_review',label:'Order review',entries:review});
+  const controls = node('div','medication-groups'), list = node('section','medication-list');
+  controls.setAttribute('role','group');
+  controls.setAttribute('aria-label','Medication record type');
+  container.append(controls,list);
+  function select(group) {
+    state.medicationType = group.type;
+    for (const button of controls.children) button.setAttribute('aria-pressed',String(button.value === group.type));
+    list.replaceChildren(node('h3','medication-heading',group.label));
+    if (group.type === 'medication_review') {
+      list.append(node('p','medication-context','Only explicit order links count. A missing link does not establish that a dose was withheld. Filtering hides rows but keeps the full chart counts.'));
+      filteredList(list,review,group.type,'Filter orders and events',(body,rows) => reviewTable(body,rows,group.type));
+      return;
+    }
+    if (!group.entries.length) {
+      list.append(node('p','empty-inline','No records of this type are available in this chart.'));
+      return;
+    }
+    const administration = group.type === 'MedicationAdministration';
+    if (administration) list.append(node('p','medication-context',
+      'Check the event and status for each entry, including held or missed doses. Entries are listed by record reference.'));
+    const body = node('div','medication-records');
+    const name = entry => viewTitle(entry,'medication_administration');
+    function display(filter) {
+      body.replaceChildren();
+      for (const entry of group.entries) {
+        if (filter && name(entry) !== filter) continue;
+        body.append(entry.shared.medication_administration
+          ? viewCard(entry,'medication_administration') : recordCard(entry.r));
+      }
+    }
+    const names = [...new Set(group.entries.map(name))].sort((a,b) => a.localeCompare(b));
+    if (names.length > 1) {
+      const label = node('label','medication-filter','Medication');
+      const filter = node('select');
+      filter.add(new Option('All medications',''));
+      for (const text of names) filter.add(new Option(text,text));
+      filter.addEventListener('change',() => display(filter.value));
+      label.append(filter);
+      list.append(label);
+    }
+    list.append(body);
+    display('');
+  }
+  for (const group of groups) {
+    const button = node('button','',`${group.label} (${group.entries.length})`);
+    button.value = group.type;
+    button.addEventListener('click',() => select(group));
+    controls.append(button);
+  }
+  select(groups.find(g => g.type === state.medicationType) || groups.find(g => g.entries.length) || groups[0]);
+}
+function renderResults(container, records) {
+  const trends = viewEntries(state.index,'lab_trends');
+  if (!trends.length) return renderAllResults(container,records);
+  const controls = node('div','medication-groups'), body = node('section');
+  controls.setAttribute('role','group');
+  controls.setAttribute('aria-label','Result display');
+  const all = node('button','',`All results (${records.length})`);
+  const labs = node('button','',`Laboratory trends (${trends.length})`);
+  controls.append(all,labs);
+  container.append(controls,body);
+  function select(showLabs) {
+    all.setAttribute('aria-pressed',String(!showLabs));
+    labs.setAttribute('aria-pressed',String(showLabs));
+    body.replaceChildren();
+    if (!showLabs) return renderAllResults(body,records);
+    body.append(node('p','medication-context','Grouped by recorded test and unit where available. Compare dates, units and result status before interpreting a change.'));
+    filteredList(body,trends,'lab_trends','Filter laboratory results',(target,rows) => reviewTable(target,rows,'lab_trends'));
+  }
+  all.addEventListener('click',() => select(false));
+  labs.addEventListener('click',() => select(true));
+  select(false);
+}
+function renderAllResults(container, records) {
+  if (!records.length) {
+    container.append(node('p','empty-inline','No results available in this chart.'));
+    return;
+  }
+  const controls = node('div','results-controls');
+  const label = node('label','','Sort by');
+  label.htmlFor = 'result-sort';
+  const order = node('select');
+  order.id = 'result-sort';
+  const timed = observationOrder(records);
+  if (timed) order.add(new Option('Observation time, newest first', 'time'));
+  order.add(new Option('Test name', 'name'));
+  order.add(new Option('Chart order', 'source'));
+  controls.append(label, order);
+  const wrapper = node('div','table-wrap'), table = node('table'), head = node('thead'), header = node('tr');
+  for (const heading of ['Test / status','Result','Reference range / flag','Timing']) {
+    const cell = node('th','',heading);
+    cell.scope = 'col';
+    header.append(cell);
+  }
+  const body = node('tbody');
+  head.append(header);
+  table.append(head, body);
+  wrapper.append(table);
+  container.append(controls, wrapper);
+  function display() {
+    const ordered = order.value === 'time' ? timed : order.value === 'name'
+      ? [...records].sort((a,b) => concept(a.code).localeCompare(concept(b.code))) : records;
+    body.replaceChildren();
+    for (const r of ordered) {
+      const row = node('tr'), cell = node('td'), name = node('button','lab-name',concept(r.code) || 'Observation');
+      name.addEventListener('click', () => openResource(resourceRef(r)));
+      cell.append(name);
+      if (r.status && r.status !== 'unknown') {
+        const attention = ['entered-in-error','cancelled','preliminary','corrected','amended'].includes(r.status);
+        cell.append(node('p',attention ? 'result-status attention' : 'result-status',r.status));
+      }
+      const comments = (r.note || []).some(n => n.text && !n.text.startsWith('Source flag:'));
+      if (comments) cell.append(node('p','result-status','Comment available'));
+      row.append(cell, node('td','',value(r)), node('td','reference',referenceDetails(r) || '—'),
+        node('td','',observedTime(r) || 'Not recorded'));
+      body.append(row);
+    }
+  }
+  order.addEventListener('change', display);
+  display();
+}
 function renderChart() {
   if (!state.chart) return;
-  const container = $('chart-content'); container.replaceChildren();
-  const labels = {overview:'Overview',patient:'Patient details',encounters:$('encounter-tab-label').textContent,findings:'Clinical findings',problems:'Problems & allergies',medications:'Medications',results:'Results',imaging:'Reports',notes:'Documentation',other:'Other records'};
-  $('chart-heading').textContent = labels[state.tab] || 'Chart';
-  container.classList.toggle('overview-grid', ['overview','patient','encounters'].includes(state.tab));
-  const docs = state.chart.resources.filter(r => r.resourceType === 'DocumentReference' && !['Demographics','Chart scope and provenance'].includes(r.description));
-  const order = ['Chief complaint', 'Demographics', 'History', 'Examination', 'Laboratory results', 'Imaging', 'Other clinical data'];
-  docs.sort((a,b) => order.indexOf(a.description) - order.indexOf(b.description));
+  const container = $('chart-content');
+  container.replaceChildren();
+  container.scrollTop = 0;
+  const query = $('chart-query').value.trim();
+  const docs = documents(state.index);
+  const labels = {...sections, overview:'Overview', encounters:$('encounter-tab-label').textContent};
+  $('clear-query').hidden = !query;
+  $('chart-heading').textContent = query ? 'Search results' : labels[state.tab];
+  container.classList.toggle('overview-grid', !query && ['overview','patient','encounters'].includes(state.tab));
+  container.classList.toggle('overview-main', !query && state.tab === 'overview');
+  for (const button of document.querySelectorAll('[data-tab]')) {
+    const tab = button.dataset.tab;
+    const active = !query && tab === state.tab;
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+    if (tab === 'overview' || tab === 'patient') continue;
+    const count = tab === 'notes' ? docs.length : state.index.filter(e => e.section === tab).length;
+    button.querySelector('.nav-count')?.remove();
+    button.append(node('span','nav-count',String(count)));
+  }
+  if (query) {
+    const hits = searchChart(state.index, query);
+    $('resource-count').textContent = `${hits.length} matching record${hits.length === 1 ? '' : 's'}`;
+    if (!hits.length) container.append(node('p','empty-inline','No match in the displayed chart text. Try a shorter term or check the source records.'));
+    for (const hit of hits) {
+      const category = hit.section === 'medications' ? sectionNames[hit.r.resourceType] || labels.medications : labels[hit.section];
+      container.append(recordLink(hit, hit.snippet, category));
+    }
+    return;
+  }
+  const records = state.index.filter(e => e.section === state.tab).map(e => e.r);
+  const count = state.tab === 'overview' ? state.index.length : state.tab === 'notes' ? docs.length : records.length;
+  $('resource-count').textContent = `${count} record${count === 1 ? '' : 's'}${state.tab === 'overview' ? ' in chart' : ''}`;
   if (state.tab === 'overview') {
-    const addGroup = (label, elements, empty) => {
-      const group = node('section', 'overview-group');
-      group.append(node('h3', 'group-title', label));
-      if (elements.length) for (const element of elements) group.append(element);
-      else group.append(node('p', 'empty-inline', empty));
-      container.append(group);
-    };
-    const info = patientDetails(state.chart.resources, state.chart.decoded_attachments);
-    const details = detailSection('Patient details', info.rows.slice(0, 3));
-    const more = node('button', 'text-button patient-details-link', 'View patient details');
-    more.addEventListener('click', () => { state.tab = 'patient'; renderChart(); });
-    details.append(more); container.append(details);
-    addGroup(`Documentation (${docs.length})`, docs.map(documentCard), 'No original notes available in this chart.');
+    renderOverview(container, docs);
   } else if (state.tab === 'patient') {
     const info = patientDetails(state.chart.resources, state.chart.decoded_attachments);
     container.append(detailSection('Demographics', [['Chart identifier', $('patient-name').textContent], ...info.identifiers, ...info.rows]));
     if (info.contact.length) container.append(detailSection('Contact details', info.contact));
     container.append(patientSourceDetails(info));
   } else if (state.tab === 'encounters') {
-    for (const r of state.chart.resources.filter(r => r.resourceType === 'Encounter')) {
+    for (const r of records) {
       const section = detailSection($('encounter-tab-label').textContent === 'Admission' ? 'Hospital admission' : 'Visit', admissionDetails(r));
       const source = node('details', 'patient-source-details'); source.append(node('summary', '', 'Source details'), rawButton(r));
       section.append(source); container.append(section);
     }
-    if (!container.children.length) container.append(node('p', 'empty-inline', 'No visit details available.'));
   } else if (state.tab === 'findings') {
-    const records = state.chart.resources.filter(r => isClinicalFinding(r));
     for (const r of records) {
       const wrap = node('section','chart-section'), heading = node('div','section-heading');
-      heading.append(node('h3','',concept(r.code)),rawButton(r)); wrap.append(heading);
-      if (r.component?.length) wrap.append(fieldList(r.component.map(c => [concept(c.code),value(c)])));
-      else wrap.append(node('p','note-text',value(r)));
-      if (relativeTime(r)) wrap.append(node('p','small muted',relativeTime(r)));
+      heading.append(node('h3','',title(r)),rawButton(r)); wrap.append(heading);
+      if (r.component?.length && !Object.keys(r).some(k => k.startsWith('value')) && !r.dataAbsentReason) {
+        wrap.append(fieldList(r.component.map(c => [concept(c.code),[value(c),referenceDetails(c)].filter(Boolean).join(' · ')])));
+      } else wrap.append(node('p','note-text',value(r)));
+      const metadata = [r.status && r.status !== 'unknown' && r.status, observedTime(r)].filter(Boolean);
+      if (metadata.length) wrap.append(node('p','small muted',metadata.join(' · ')));
       container.append(wrap);
     }
-    if (!records.length) container.append(node('p','empty-inline','No clinical findings recorded in this section.'));
-  } else if (state.tab === 'problems') {
-    const records = state.chart.resources.filter(r => ['Condition','AllergyIntolerance'].includes(r.resourceType));
-    for (const r of records) container.append(recordCard(r));
-    if (!records.length) container.append(node('p','empty-inline','No records in this section. See clinical notes for further information.'));
   } else if (state.tab === 'notes') {
-    for (const r of docs) container.append(documentCard(r));
-    if (!docs.length) container.append(node('p', 'empty-inline', 'No original notes available in this chart.'));
-  } else if (state.tab === 'results') {
-    container.append(node('p', 'small muted', 'Laboratory results and vital signs. Select an item to view its source record.'));
-    const wrapper = node('div', 'table-wrap'), table = node('table'), head = node('thead'), header = node('tr');
-    ['Test / status', 'Result', 'Reference range / flag', 'Timing'].forEach(label => header.append(node('th', '', label))); head.append(header); table.append(head);
-    const body = node('tbody');
-    for (const r of state.chart.resources.filter(r => r.resourceType === 'Observation' && !isClinicalFinding(r))) {
-      const row = node('tr'), nameCell = node('td'), name = node('button', 'lab-name', concept(r.code) || 'Observation');
-      name.addEventListener('click', () => openResource(resourceRef(r))); nameCell.append(name);
-      if (r.status && r.status !== 'unknown') nameCell.append(node('p', ['entered-in-error','cancelled','preliminary'].includes(r.status) ? 'result-status attention' : 'result-status', resultStatus(r)));
-      const refs = [...(r.referenceRange || []).map(x => x.text || [x.low && `${x.low.value} ${x.low.unit || ''}`, x.high && `${x.high.value} ${x.high.unit || ''}`].filter(Boolean).join(' – ')), ...(r.interpretation || []).map(concept)].filter(Boolean);
-      row.append(nameCell, node('td', '', value(r)), node('td', 'reference', refs.join(' · ') || 'Not reported'), node('td', '', [relativeTime(r), r.effectiveDateTime || period(r.effectivePeriod), r.issued && `Issued: ${r.issued}`].filter(Boolean).join('\n') || 'Not reported')); body.append(row);
+    if (docs[0]?.shared.recent_documents) {
+      filteredList(container,docs,'recent_documents','Filter document details',(body,rows) => {
+        for (const entry of rows) body.append(documentCard(entry));
+      });
+    } else {
+      for (const entry of docs) container.append(documentCard(entry));
     }
-    table.append(body); wrapper.append(table); container.append(wrapper);
+  } else if (state.tab === 'results') {
+    renderResults(container, records);
   } else if (state.tab === 'imaging') {
-    const reports = state.chart.resources.filter(r => r.resourceType === 'DiagnosticReport');
-    for (const r of reports) {
-      const wrap = node('section', 'chart-section'), heading = node('div', 'section-heading');
-      heading.append(node('h3', '', concept(r.code) || 'Diagnostic report'), rawButton(r));
-      wrap.append(heading, node('p', 'note-text', reportText(r, decoded(r))));
+    for (const r of records) {
+      const wrap = node('section', 'chart-section'), heading = node('div','section-heading');
+      heading.append(node('h3','',title(r)),rawButton(r));
+      wrap.append(heading, node('p','note-text',reportText(r, decoded(r))));
       for (const ref of r.result || []) wrap.append(referenceButton(ref));
       container.append(wrap);
     }
-    if (!reports.length) container.append(node('p', 'muted', 'No reports available.'));
   } else if (state.tab === 'medications') {
-    const meds = state.chart.resources.filter(r => ['MedicationRequest', 'MedicationAdministration', 'Medication', 'MedicationStatement'].includes(r.resourceType));
-    for (const [label,types] of [['Medication history',['MedicationStatement']],['Prescriptions',['MedicationRequest']],['Administration records',['MedicationAdministration']],['Medication definitions',['Medication']]]) {
-      const records = meds.filter(r => types.includes(r.resourceType));
-      if (records.length) { container.append(node('h3','group-title',label)); for (const r of records) container.append(recordCard(r)); }
-    }
-    for (const r of docs.filter(r => r.description === 'Medication history')) container.append(section(r));
-    if (!meds.length) container.append(node('p', 'muted', 'No medication list available. See clinical notes.'));
+    renderMedications(container);
   } else {
-    const mainTypes = ['Patient', 'Encounter', 'Condition', 'AllergyIntolerance', 'DocumentReference', 'Observation', 'DiagnosticReport', 'MedicationRequest', 'MedicationAdministration', 'Medication', 'MedicationStatement'];
-    for (const r of state.chart.resources.filter(r => !mainTypes.includes(r.resourceType))) container.append(recordCard(r));
-    if (!container.children.length) container.append(node('p', 'muted', 'No additional records.'));
+    for (const r of records) container.append(recordCard(r));
   }
-  document.querySelectorAll('[data-tab]').forEach(button => {
-    const active = button.dataset.tab === state.tab;
-    button.classList.toggle('active', active);
-    if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
-  });
+  if (!container.children.length) container.append(node('p','empty-inline','No records available in this section.'));
 }
-async function loadChart() {
-  const request = ++state.chartRequest;
-  const selected = state.status?.selected_case || null;
+function clearChart() {
+  ++state.chartRequest;
   state.chart = null;
+  state.index = [];
+  state.medicationType = null;
   state.loadedCase = null;
+  $('chart-query').value = '';
+  $('clear-query').hidden = true;
+  $('chart-details-dialog').close();
+  $('chart-provenance').replaceChildren();
+  $('resource-dialog').close();
+  $('resource-title').textContent = '';
+  $('projection-text').textContent = '';
+  $('resource-json').textContent = '';
+  $('source-content').replaceChildren();
+  delete $('resource-title').dataset.ref;
   $('connection-state').textContent = 'Connecting to chart';
   $('patient-info').textContent = 'Loading details…';
   $('patient-name').textContent = 'Loading patient…';
@@ -370,19 +858,25 @@ async function loadChart() {
   $('encounter-info').textContent = 'Not loaded';
   $('allergy-info').textContent = 'Not loaded';
   $('resource-count').textContent = '— records';
-  $('note-count').textContent = '';
-  $('lab-count').textContent = '';
+  for (const count of document.querySelectorAll('.nav-count')) count.remove();
+  $('allergy-detail').textContent = '';
+  $('encounter-detail').textContent = '';
   $('snapshot-scope').hidden = true;
-  $('answer-panel').hidden = true;
+  $('chart-heading').textContent = 'Chart';
   $('chart-content').replaceChildren(node('p', 'muted', 'Loading chart…'));
   updateControls();
+}
+async function loadChart() {
+  clearChart();
+  const request = state.chartRequest;
+  const selected = state.status?.selected_case || null;
   try {
     const chart = await api('/api/chart' + (selected ? `?case_id=${encodeURIComponent(selected)}` : ''));
     if (request !== state.chartRequest) return;
+    state.index = chartIndex(chart);
     state.chart = chart;
     state.loadedCase = selected;
     $('connection-state').textContent = 'Connected'; $('connection-state').classList.remove('offline');
-    const docs = state.chart.resources.filter(r => r.resourceType === 'DocumentReference');
     const patient = state.chart.resources.find(r => r.resourceType === 'Patient');
     $('patient-details').disabled = !patient;
     const name = patient?.name?.find(n => n.use === 'official') || patient?.name?.[0];
@@ -395,19 +889,19 @@ async function loadChart() {
     $('encounter-label').textContent = hasCutoff ? 'Admission' : 'Visit';
     $('encounter-tab-label').textContent = hasCutoff ? 'Admission' : 'Visits';
     $('encounter-info').textContent = hasCutoff ? `Admission +${cutoff} hours` : encounters.length === 1 ? (encounters[0].period?.start?.slice(0,10) || 'Date not recorded') : encounters.length ? `${encounters.length} encounters` : 'Date not available';
-    $('encounter-detail').textContent = hasCutoff ? 'Chart through this time' : 'Recorded visit date';
+    $('encounter-detail').textContent = hasCutoff ? 'Chart through this time' : (encounters.length === 1 && encounters[0].period?.start ? 'Recorded visit start' : '');
     const allergies = state.chart.resources.filter(r => r.resourceType === 'AllergyIntolerance');
-    $('allergy-info').textContent = allergies.length ? allergies.map(r => [concept(r.code) || 'Allergy record',concept(r.clinicalStatus),concept(r.verificationStatus)].filter(Boolean).join(' — ')).join(' · ') : 'Not available';
-    $('allergy-detail').textContent = allergies.length ? 'Recorded allergies' : 'Review clinical notes';
+    $('allergy-info').textContent = allergies.length ? allergies.map(r => [concept(r.code) || 'Allergy record',concept(r.clinicalStatus),concept(r.verificationStatus)].filter(Boolean).join(' — ')).join(' · ') : 'No allergy records';
+    $('allergy-detail').textContent = allergies.length ? 'See problems & allergies' : 'Allergy status unconfirmed';
     $('snapshot-scope').hidden = !scope.temporal_policy;
     $('snapshot-scope').textContent = [scope.temporal_policy, scope.task_policy].filter(Boolean).join(' ');
-    $('resource-count').textContent = `${state.chart.resources.length + (patient ? 0 : 1)} records`;
-    $('note-count').textContent = docs.filter(r => !['Demographics','Chart scope and provenance'].includes(r.description)).length;
-    $('lab-count').textContent = state.chart.resources.filter(r => r.resourceType === 'Observation' && !isClinicalFinding(r)).length;
     renderChart(); error('');
+    // Resolve citations only after the pinned chart has finished loading.
+    if (state.status.active_run && !state.active) watchRun(state.status.active_run);
+    else if (!state.active && state.status.runs.length && !$('run-id').textContent && !state.fresh) watchRun(state.status.runs[0].id);
   } catch (e) {
     if (request !== state.chartRequest) return;
-    state.chart = null; $('connection-state').textContent = 'Chart unavailable'; $('connection-state').classList.add('offline');
+    clearChart(); $('connection-state').textContent = 'Chart unavailable'; $('connection-state').classList.add('offline');
     $('patient-info').textContent = 'Chart not verified';
     $('patient-name').textContent = 'Chart unavailable';
     $('patient-details').disabled = true;
@@ -420,40 +914,65 @@ async function loadChart() {
 }
 function updateControls() {
   const configured = state.status?.model.configured || false;
-  $('key-panel').hidden = configured; $('key-ready').hidden = !configured;
-  $('run-button').disabled = !configured || !state.chart || !!state.active || speech.phase !== 'idle';
-  $('run-button').textContent = state.active ? 'Working…' : 'Send question';
-  $('check-button').disabled = !state.chart || !!state.active;
-  $('forget-key').disabled = !!state.active;
-  $('task').disabled = !!state.active; $('question').disabled = !!state.active;
-  $('case-select').disabled = !!state.active || state.switching;
-  $('record-question').disabled = !speechSupported || !configured || !state.chart || !!state.active || ['permission','transcribing'].includes(speech.phase);
+  const openAI = state.status?.model.base_url?.replace(/\/$/, '') === 'https://api.openai.com/v1';
+  $('key-panel').hidden = configured || !openAI; $('key-ready').hidden = !configured || !openAI;
+  $('record-question').hidden = !openAI;
+  if (openAI && $('voice-status').textContent.startsWith('Microphone transcription is off')) $('voice-status').textContent = speechSupported ? 'Audio is transcribed by OpenAI. Review before sending.' : 'Microphone unavailable in this browser.';
+  if (!openAI) $('voice-status').textContent = 'Microphone transcription is off for this connection.';
+  const busy = !!state.active || state.switching || state.submitting;
+  $('model-select').disabled = busy || speech.phase !== 'idle';
+  $('run-button').disabled = busy || !configured || !state.chart || speech.phase !== 'idle';
+  const follow = !!state.parent;
+  $('question-form').hidden = !!state.active;
+  $('new-chat').hidden = !state.status?.followups || (!follow && !$('asked').textContent);
+  $('new-chat').disabled = busy;
+  $('task-label').hidden = $('task').hidden = follow;
+  $('question-label').textContent = follow ? 'Follow-up question' : 'Your question';
+  $('question').placeholder = follow ? 'Ask about this answer or check another part of the chart…' : '';
+  $('run-button').textContent = state.active ? 'Working…' : follow ? 'Send follow-up' : 'Send question';
+  $('assistant-patient').textContent = $('patient-name').textContent;
+  $('check-button').disabled = !state.chart || busy;
+  $('forget-key').disabled = busy;
+  $('task').disabled = busy; $('question').disabled = busy;
+  $('cohort-picker').disabled = busy;
+  $('refresh').disabled = busy || !state.status;
+  $('chart-details').disabled = !state.chart;
+  $('chart-query').disabled = !state.chart || state.switching;
+  $('toggle-assistant').hidden = !!state.status?.chart_only;
+  $('toggle-assistant').disabled = !!state.status?.chart_only || !state.chart || state.switching;
+  $('record-question').disabled = !speechSupported || !configured || !state.chart || busy || ['permission','transcribing'].includes(speech.phase);
   $('record-question').textContent = speech.phase === 'recording' ? 'Stop and transcribe' : 'Record question';
   $('cancel-recording').hidden = speech.phase === 'idle';
   $('use-transcript').disabled = !!state.active || !state.chart;
   $('read-answer').disabled = !state.answer || !ClinicalSpeech.localVoice(window.speechSynthesis);
   $('run-progress').hidden = !state.active;
-  $('run-help').textContent = configured ? 'Sends your question and retrieved chart records to ' + new URL(state.status.model.base_url).hostname + '.' : 'Connect the assistant to ask a question.';
+  $('run-help').textContent = configured ? (follow ? 'Includes earlier questions and answers. Sends chart evidence to ' : 'Sends your question and chart evidence to ') + new URL(state.status.model.base_url).hostname + '.' : 'Connect the assistant to ask a question.';
 }
 async function loadStatus() {
   state.status = await api('/api/status');
   const {limits, model, renderer = 'raw_fhir'} = state.status;
   $('projection').hidden = !state.status.renderer;
   $('model-name').textContent = model.model;
+  const choices = state.status.model_choices || [];
+  $('model-name').hidden = !!choices.length;
+  $('model-select').hidden = !choices.length;
+  const names = {'gpt-6-luna':'Luna', 'medgemma-2-e4b-bf16':'MedGemma 2 E4B · Mac', 'google/medgemma-2-26B-A4B-it':'MedGemma 2 26B · GB10'};
+  $('model-select').replaceChildren(...choices.map(id => new Option(names[id] || id, id)));
+  $('model-select').value = model.model;
   $('action-limit').textContent = limits.actions + ' retrieval actions';
   $('answer-limit').textContent = limits.final_tokens.toLocaleString() + '-token final answer';
   $('context-limit').textContent = 'Context allowance ' + limits.context + ' · ' + renderer + ' · ' + limits.wall_seconds + ' s.';
   const cohort = state.status.cases || [];
   $('cohort-picker').hidden = !cohort.length;
-  $('case-select').replaceChildren(...cohort.map(c => {const option = node('option', '', c.label); option.value = c.id; return option;}));
-  $('case-select').value = state.status.selected_case || '';
-  for (const option of $('task').options) option.disabled = !state.status.questions[option.value];
+  for (const option of $('task').options) {
+    option.disabled = !state.status.questions[option.value];
+    if (!option.dataset.label) option.dataset.label = option.textContent;
+    option.textContent = option.dataset.label + (state.status.guided_tasks?.includes(option.value) ? ' (guided)' : '');
+  }
   if (!$('question').value) {
     $('task').value = state.status.default_task || 'differential';
     $('question').value = state.status.questions[$('task').value];
   }
-  if (state.status.active_run && !state.active) watchRun(state.status.active_run);
-  else if (!state.active && state.status.runs.length && !$('run-id').textContent) watchRun(state.status.runs[0].id);
   updateControls();
 }
 function details(title, value, className = '') {
@@ -462,17 +981,43 @@ function details(title, value, className = '') {
   element.addEventListener('toggle', () => { if (element.open && !pre.textContent) pre.textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2); });
   return element;
 }
+const sectionNames = {DocumentReference:'Documentation', MedicationRequest:'Medication orders',
+  MedicationAdministration:'Medication administrations', MedicationStatement:'Medication history',
+  DiagnosticReport:'Reports', Observation:'Observations', Condition:'Conditions', AllergyIntolerance:'Allergies',
+  Encounter:'Visits', Patient:'Patient details'};
+function recordSearch(event) {
+  if (event.kind === 'tool_result' || event.kind === 'tool_failure') {
+    const type = event.arguments?.resource_type;
+    const view = viewActivity(event);
+    const label = event.name === 'fhir_next_page' ? 'Next page' : view?.label || sectionNames[type] || type || event.name;
+    const row = node('li','search-row');
+    row.dataset.action = event.action;
+    const count = event.resources?.length;
+    const failed = event.kind === 'tool_failure' || event.result?.tool_error || (event.outcome && event.outcome !== 'success');
+    const detail = view?.detail || (count == null ? 'Returned' : count + (count === 1 ? ' record' : ' records'));
+    row.append(node('span','',label),node('span','search-count',failed ? 'Failed' : detail));
+    $('searches').append(row);
+  } else if (event.kind === 'observation' && event.withheld) {
+    const row = Array.from($('searches').children).find(x => x.dataset.action === String(event.action));
+    if (row) row.lastChild.textContent += ' · withheld from model';
+  }
+}
 function addEvent(event) {
+  recordSearch(event);
+  if (event.kind === 'started') state.answerModel = event.model?.model || '';
   const activity = $('activity');
   if (event.kind === 'started') {
+    if (!$('asked').textContent && event.question) showQuestion(event.question);
     activity.replaceChildren();
     activity.append(node('div', 'event-meta', event.mode === 'agent' ? event.model.model + ' · fresh chart-retrieval session' : 'Scripted API check · no model call'));
   } else if (event.kind === 'tool_result') {
     const resources = event.result.fhir?.entry?.filter(x => x.resource).length;
-    const title = `${event.name}${event.arguments?.resource_type ? ' · ' + event.arguments.resource_type : ''}`;
+    const view = viewActivity(event);
+    const target = view?.label || event.arguments?.resource_type;
+    const title = target ? `${event.name} · ${target}` : event.name;
     const entry = details(event.action ? 'Attempt ' + event.action + ' · ' + title : title,
       {arguments: event.arguments, evidence: event.resources, response: event.result}, 'activity-event');
-    const description = event.result.tool_error ? event.result.tool_error : `HTTP ${event.result.http_status}${resources !== undefined ? ' · ' + resources + ' records' : ''}`;
+    const description = event.result.tool_error || view?.detail || `HTTP ${event.result.http_status}${resources !== undefined ? ' · ' + resources + ' records' : ''}`;
     entry.append(node('div', 'event-meta', description)); activity.append(entry);
   } else if (event.kind === 'tool_failure') {
     activity.append(node('div', 'event-meta', 'Read ' + event.action + ' failed. No observation was prepared.'));
@@ -493,30 +1038,98 @@ function addEvent(event) {
     $('run-status').textContent = event.kind === 'model_request' ? `Model call ${event.call}` : 'Retrieving evidence';
   }
 }
+// Markdown is parsed locally. No raw HTML, remote media or model-generated links.
+const markdown = window.markdownit?.({html:false, linkify:false, typographer:false, breaks:true})
+  .disable(['link','image','autolink','reference']);
+function renderAnswer(target, text, citations = {}) {
+  target.replaceChildren();
+  if (markdown) target.innerHTML = markdown.render(text);
+  else target.textContent = text;
+  const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  const refs = new Map();
+  for (const part of nodes) {
+    const pattern = /\[([A-Z][A-Za-z]+\/[A-Za-z0-9.-]+(?:\/_history\/[A-Za-z0-9.-]+)?)\]/g;
+    const fragment = document.createDocumentFragment();
+    let end = 0;
+    for (const match of part.data.matchAll(pattern)) {
+      fragment.append(part.data.slice(end,match.index));
+      const ref = match[1], known = citationTarget(ref,state.chart?.resources || []);
+      const status = citations?.[ref] || 'unknown';
+      if (known && !['wrong_version','unresolved'].includes(status)) {
+        if (!refs.has(ref)) refs.set(ref,refs.size + 1);
+        const label = concept(known.medicationCodeableConcept) || title(known);
+        const button = node('button','citation',refs.get(ref) + ' · ' + label);
+        if (!['initial','retrieved','carried'].includes(status)) {
+          button.classList.add('unverified');
+          button.append(' · ' + citationLabel(status));
+        }
+        button.setAttribute('aria-label', `Open ${label}. ${citationLabel(status)}.`);
+        button.type = 'button';
+        button.title = citationLabel(status) + ' · Open ' + ref;
+        button.addEventListener('click',() => openResource(resourceRef(known)));
+        fragment.append(button);
+      } else {
+        const missing = node('span','missing-citation',citationLabel(status) + ' · Source unavailable here');
+        missing.title = ref;
+        fragment.append(missing);
+      }
+      end = match.index + match[0].length;
+    }
+    if (end) {
+      fragment.append(part.data.slice(end));
+      part.replaceWith(fragment);
+    }
+  }
+}
+function showQuestion(question) {
+  $('asked').textContent = question || '';
+  $('asked').hidden = !question;
+}
+function clearConversation() {
+  state.parent = null; state.answer = ''; state.answerModel = ''; state.fresh = true;
+  $('model-error').hidden = true;
+  $('history').replaceChildren(); $('searches').replaceChildren(); showQuestion('');
+  $('answer-panel').hidden = $('search-heading').hidden = true;
+  $('answer').replaceChildren(); $('answer-note').textContent = '';
+  $('run-id').textContent = ''; $('activity').replaceChildren(); $('model-exchanges').replaceChildren();
+  $('question').value = '';
+}
+function showHistory(data) {
+  $('history').replaceChildren();
+  for (const turn of data.history || []) {
+    const item = node('details','prior-turn');
+    const answer = node('div','answer');
+    renderAnswer(answer,turn.answer,turn.citations);
+    item.append(node('summary','',turn.question),answer);
+    if (turn.limitations?.length) item.append(node('p','answer-limitations',turn.limitations.join(' ')));
+    $('history').append(item);
+  }
+  showQuestion(data.question);
+  state.parent = data.parent || null;
+}
 function showAnswer(result) {
   $('answer-panel').hidden = false;
   const isCheck = result.mode === 'connection_check';
-  $('answer-title').textContent = result.error ? 'Run stopped' : isCheck ? 'Connection check' : 'Answer';
+  $('answer-title').textContent = result.error ? 'Run stopped' : isCheck ? 'Connection check' : state.answerModel === 'gpt-6-luna' ? 'Luna' : state.answerModel || 'Answer';
   state.answer = result.answer || result.error || 'No answer returned.';
-  $('answer').replaceChildren();
-  // Render untrusted output as text; link only citations matching loaded resources.
-  const pattern = /\[([A-Z][A-Za-z]+\/[A-Za-z0-9.-]+(?:\/_history\/[A-Za-z0-9.-]+)?)\]/g;
-  let end = 0;
-  for (const match of state.answer.matchAll(pattern)) {
-    $('answer').append(document.createTextNode(state.answer.slice(end, match.index)));
-    const known = citationTarget(match[1], state.chart?.resources || []);
-    if (known) {
-      const button = node('button', 'citation', `${match[1].split('/')[0]} · ${match[1].split('/')[1].slice(0,8)}`);
-      button.title = match[1]; button.addEventListener('click', () => openResource(resourceRef(known))); $('answer').append(button);
-    } else $('answer').append(document.createTextNode(match[0]));
-    end = match.index + match[0].length;
+  renderAnswer($('answer'),state.answer,result.citations);
+  if (state.status.followups && !isCheck && result.status === 'completed') {
+    state.parent = state.active;
+    $('question').value = '';
   }
-  $('answer').append(document.createTextNode(state.answer.slice(end)));
-  $('answer-note').textContent = isCheck ? 'Connection check only; no clinical answer generated.' : result.tool_budget_exhausted ? 'Search limit reached. Some chart records may not have been reviewed.' : '';
+  const limits = result.limitations?.length ? result.limitations.join(' ') :
+    result.tool_budget_exhausted ? 'Search limit reached. Some chart records may not have been reviewed.' : '';
+  $('answer-note').textContent = isCheck ? 'Connection check only. No clinical answer generated.' : limits;
   $('answer-note').hidden = !$('answer-note').textContent;
-  $('run-status').textContent = result.status.replaceAll('_', ' ');
+  $('run-status').textContent = result.status === 'completed' && result.elapsed_seconds != null
+    ? 'Complete · ' + Math.round(result.elapsed_seconds) + ' s' : result.status.replaceAll('_', ' ');
 }
 function watchRun(id) {
+  state.fresh = false; state.answer = '';
+  $('assistant-panel').scrollTop = 0;
+  $('searches').replaceChildren(); $('search-heading').hidden = false; showQuestion('');
   clearTimeout(state.timer); state.active = id; state.cursor = 0;
   $('activity').replaceChildren(node('div', 'event-meta', 'Starting…'));
   $('model-exchanges').replaceChildren(); $('answer-panel').hidden = true;
@@ -529,21 +1142,46 @@ async function poll() {
   try {
     const data = await api(`/api/runs/${id}?after=${state.cursor}`);
     if (state.active !== id) return;
+    if (!state.cursor) showHistory(data);
     data.events.forEach(addEvent); state.cursor = data.cursor;
     if (data.result) {
-      showAnswer(data.result); state.active = null; updateControls();
+      showAnswer(data.result); state.active = null; state.status.active_run = null; updateControls();
     } else state.timer = setTimeout(poll, 1000);
   } catch (e) {
     error(e.message); $('run-status').textContent = 'Connection lost — retrying'; state.timer = setTimeout(poll, 3000);
   }
 }
 async function startRun(mode) {
-  if (speech.phase !== 'idle') return;
+  if (speech.phase !== 'idle' || state.submitting || state.active || state.switching || !state.chart) return;
+  state.submitting = true;
+  updateControls();
   window.speechSynthesis?.cancel();
-  error('');
-  try { const data = await api('/api/runs', {mode, question: $('question').value, case_id: state.loadedCase}); watchRun(data.run_id); }
-  catch (e) { error(e.message); }
+  error(''); $('model-error').hidden = true;
+  try { const data = await api('/api/runs', {mode, task: mode === 'agent' && !state.parent ? $('task').value || null : null, question: $('question').value, case_id: state.loadedCase, model: state.status.model.model, parent: mode === 'agent' ? state.parent : null}); watchRun(data.run_id); }
+  catch (e) { $('model-error').textContent=e.message; $('model-error').hidden=false; }
+  finally { state.submitting = false; updateControls(); }
 }
+$('new-chat').addEventListener('click', () => {
+  resetSpeech(); clearConversation();
+  $('question').value = state.status.questions[$('task').value] || '';
+  updateControls(); $('question').focus();
+});
+$('model-select').addEventListener('change', async () => {
+  const picker = $('model-select'), message = $('model-error');
+  state.switching = true; message.hidden = true; updateControls();
+  try {
+    const previous = state.status.model.model;
+    state.status.model = await api('/api/model/select', {model:picker.value});
+    if (previous !== state.status.model.model) { const draft = $('question').value; clearConversation(); $('question').value = draft; }
+    resetSpeech();
+
+  } catch (e) {
+    message.textContent = e.message; message.hidden = false;
+  } finally {
+    picker.value = state.status.model.model;
+    state.switching = false; updateControls();
+  }
+});
 $('key-form').addEventListener('submit', async (event) => {
   event.preventDefault(); const key = $('api-key').value; $('api-key').value = ''; $('key-error').hidden = true;
   try { const model = await api('/api/model', {api_key: key}); state.status.model = model; updateControls(); }
@@ -555,35 +1193,75 @@ $('question-form').addEventListener('submit', e => { e.preventDefault(); startRu
 $('check-button').addEventListener('click', () => startRun('connection_check'));
 $('refresh').addEventListener('click', loadChart);
 async function switchCase(selected) {
-  if (state.active || state.switching) return;
+  if (state.active || state.switching || state.submitting) return;
+  state.switching = true;
   resetSpeech();
-  state.switching = true; state.chart = null; state.loadedCase = null; ++state.chartRequest;
-  clearTimeout(state.timer); state.answer = ''; $('answer-panel').hidden = true;
-  $('activity').replaceChildren(); $('model-exchanges').replaceChildren(); $('run-id').textContent = ''; $('run-status').textContent = 'Ready';
-  $('chart-content').replaceChildren(node('p','muted','Loading selected chart…')); updateControls();
+  clearConversation();
+  clearChart();
+  state.fresh = false;
+  state.tab = 'overview';
+  clearTimeout(state.timer);
   try {
     await api('/api/case', {case_id:selected});
-    state.tab = 'overview';
-    await loadStatus(); await loadChart();
-  } catch(e) {
-    error(e.message);
-    await loadStatus(); await loadChart();
+    await loadStatus();
+    if (state.status.selected_case !== selected) throw new Error('The selected patient changed in another window.');
+    await loadChart();
+  } catch (e) {
+    error(e.message + ' Select the patient again.');
+    $('connection-state').textContent = 'Chart unavailable';
+    $('connection-state').classList.add('offline');
+    $('patient-name').textContent = 'Chart unavailable';
+    $('patient-info').textContent = '';
+    $('chart-content').replaceChildren();
   } finally { state.switching = false; updateControls(); }
 }
-$('case-select').addEventListener('change', () => switchCase($('case-select').value));
+function filterPatients() {
+  const choices = patientMatches(state.status.cases, $('patient-filter').value);
+  const list = $('case-select');
+  list.replaceChildren(...choices.map(c => new Option(c.label, c.id)));
+  const current = choices.findIndex(c => c.id === state.loadedCase);
+  list.selectedIndex = choices.length ? Math.max(0, current) : -1;
+  $('patient-count').textContent = `${choices.length} chart${choices.length === 1 ? '' : 's'}`;
+  $('open-patient').disabled = !choices.length;
+}
+$('cohort-picker').addEventListener('click', () => {
+  $('patient-filter').value = '';
+  filterPatients();
+  $('patient-picker').showModal();
+  $('patient-filter').focus();
+});
+$('close-picker').addEventListener('click', () => $('patient-picker').close());
+$('patient-filter').addEventListener('input', filterPatients);
+$('case-select').addEventListener('dblclick', () => $('patient-form').requestSubmit());
+$('patient-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const selected = $('case-select').value;
+  if (!selected) return;
+  $('patient-picker').close();
+  if (selected !== state.loadedCase) switchCase(selected);
+});
+$('chart-query').addEventListener('input', renderChart);
+$('clear-query').addEventListener('click', () => {
+  $('chart-query').value = '';
+  renderChart();
+  $('chart-query').focus();
+});
 function setAssistantOpen(open) {
   if (!open) resetSpeech();
   $('assistant-panel').hidden = !open;
   $('toggle-assistant').setAttribute('aria-expanded', String(open));
-  if (open) $('close-assistant').focus();
-  else $('toggle-assistant').focus();
+  if (open) {
+    $('assistant-panel').showModal();
+    $('close-assistant').focus();
+  } else {
+    $('assistant-panel').close();
+    $('toggle-assistant').focus();
+  }
 }
 $('toggle-assistant').addEventListener('click', () => setAssistantOpen($('assistant-panel').hidden));
 $('close-assistant').addEventListener('click', () => setAssistantOpen(false));
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !$('assistant-panel').hidden && !$('resource-dialog').open && !$('chart-details-dialog').open) setAssistantOpen(false);
-});
-$('patient-details').addEventListener('click', () => { if (state.chart) { state.tab = 'patient'; renderChart(); } });
+$('assistant-panel').addEventListener('cancel', event => { event.preventDefault(); setAssistantOpen(false); });
+$('patient-details').addEventListener('click', () => { if (state.chart) goToSection('patient'); });
 $('chart-details').addEventListener('click', () => {
   const provenance = $('chart-provenance'); provenance.replaceChildren();
   for (const r of state.chart?.resources || []) if (r.resourceType === 'DocumentReference' && r.description === 'Chart scope and provenance') provenance.append(documentCard(r));
@@ -592,7 +1270,7 @@ $('chart-details').addEventListener('click', () => {
 $('close-chart-details').addEventListener('click', () => $('chart-details-dialog').close());
 $('close-resource').addEventListener('click', () => $('resource-dialog').close());
 $('copy-answer').addEventListener('click', async () => { try { await navigator.clipboard.writeText(state.answer); $('copy-answer').textContent = 'Copied'; setTimeout(() => $('copy-answer').textContent = 'Copy', 1500); } catch { error('Copy unavailable. Select the answer text to copy it.'); } });
-document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => { state.tab = button.dataset.tab; renderChart(); }));
+document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => goToSection(button.dataset.tab)));
 const speechSupported = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 const speech = new ClinicalSpeech.Recorder({mediaDevices:navigator.mediaDevices,MediaRecorder:window.MediaRecorder,
   upload:ClinicalSpeech.upload,
@@ -600,7 +1278,10 @@ const speech = new ClinicalSpeech.Recorder({mediaDevices:navigator.mediaDevices,
   onTranscript:text => { $('transcript').value=text; $('transcript-panel').hidden=false; $('transcript').focus(); }
 });
 function resetSpeech() {
-  speech.cancel(); $('transcript').value=''; $('transcript-panel').hidden=true;
+  if (speech.phase !== 'idle') speech.cancel();
+  $('voice-status').textContent = speechSupported ? 'Audio is transcribed by OpenAI. Review before sending.' : 'Microphone unavailable in this browser.';
+  if (state.status?.model.base_url?.replace(/\/$/, '') !== 'https://api.openai.com/v1') $('voice-status').textContent = 'Microphone transcription is off for this connection.';
+  $('transcript').value=''; $('transcript-panel').hidden=true;
   window.speechSynthesis?.cancel(); $('read-answer').textContent='Read aloud';
 }
 $('record-question').addEventListener('click', () => {
@@ -620,7 +1301,7 @@ $('read-answer').addEventListener('click', () => {
   const synth=window.speechSynthesis;
   if (synth.speaking) { synth.cancel(); $('read-answer').textContent='Read aloud'; return; }
   const voice=ClinicalSpeech.localVoice(synth); if (!voice || !state.answer) return;
-  const utterance=new SpeechSynthesisUtterance(state.answer); utterance.voice=voice;
+  const utterance=new SpeechSynthesisUtterance($('answer').innerText); utterance.voice=voice;
   utterance.onend=utterance.onerror=() => { $('read-answer').textContent='Read aloud'; };
   synth.speak(utterance); $('read-answer').textContent='Stop reading';
 });
