@@ -153,3 +153,17 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(describe(row, tools)[0], "multiple_calls")
         message["tool_calls"] = []
         self.assertEqual(describe(row, tools)[0], "no_call")
+
+
+class PairingTests(unittest.TestCase):
+    def test_excludes_incomplete_pairs_and_keeps_discordant_counts(self):
+        from clinical_sim.mab2_compare import paired
+
+        left = {"a": {"score": False}, "b": {"score": True}, "c": {"score": None}}
+        right = {"a": {"score": True}, "b": {"score": False}, "c": {"score": True}}
+        result = paired(left, right, ["a", "b", "c", "missing"])
+        self.assertEqual(result["paired"], 2)
+        self.assertEqual(result["excluded"], 2)
+        self.assertEqual(result["gained"], 1)
+        self.assertEqual(result["lost"], 1)
+        self.assertEqual(result["delta_percentage_points"], 0)

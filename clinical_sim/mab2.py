@@ -241,7 +241,9 @@ def adapt_prompt(prompt):
     )
 
 
-def episode(model, system, task, tools, grade, http):
+def episode(model, system, task, tools, grade, http, transport=None):
+    from .mab2_mcp import execute
+
     prompt = "<instruction>\n" + task["instruction"] + "\n</instruction>\n"
     if task.get("context"):
         prompt += "<context>\n" + task["context"] + "\n</context>\n"
@@ -264,7 +266,7 @@ def episode(model, system, task, tools, grade, http):
         "stage": "setup",
     }
     try:
-        schemas = schemas_for(tools)
+        schemas = transport[0] if transport else schemas_for(tools)
         for _ in range(STEPS):
             row["stage"] = "model"
             started = monotonic()
@@ -288,37 +290,39 @@ def episode(model, system, task, tools, grade, http):
             row["stage"] = "arguments"
             try:
                 args = json.loads(call["function"]["arguments"])
-                trace.append(
-                    {
-                        "type": "tool_call",
-                        "name": name,
-                        "arguments": args,
-                        "call_id": cid,
-                    }
-                )
-                if name == "calculator":
-                    result = calculate(**args)
-                else:
-                    inputs = tools[name].input_schema.model_validate(args)
-            except (
-                KeyError,
-                ValueError,
-                TypeError,
-                ArithmeticError,
-                SyntaxError,
-            ) as exc:
+            except (ValueError, TypeError) as exc:
                 row.update(status="invalid_call", score=False, error=type(exc).__name__)
                 return row
             row["stage"] = "tool"
-            if name != "calculator":
-                http.stage = "tool"
-                result = tools[name](inputs)
+            http.stage = "tool"
+            response = (
+                transport[1](name, args)
+                if transport
+                else execute(tools, calculate, name, args)
+            )
+            trace.append(
+                {
+                    "type": "tool_call",
+                    "name": name,
+                    "arguments": response.get("arguments", args),
+                    "call_id": cid,
+                }
+            )
+            if "invalid" in response:
+                row.update(
+                    stage="arguments",
+                    status="invalid_call",
+                    score=False,
+                    error=response["invalid"],
+                )
+                return row
+            result = response["result"]
             trace.append({"type": "tool_output", "output": result, "call_id": cid})
             messages.append(
                 {"role": "tool", "tool_call_id": cid, "content": str(result)}
             )
             if name == "finish":
-                trace.append({"type": "finish", "value": inputs.value})
+                trace.append({"type": "finish", "value": result})
                 row["stage"] = "grader"
                 http.stage = "grader"
                 row["graded_at"] = datetime.now(UTC).isoformat()
@@ -342,12 +346,12 @@ def main():
         "report", help="Inspect the latest saved run or a run directory offline"
     )
     review.add_argument("directory", nargs="?", type=Path)
-    for action in ("check", "run"):
+    for action in ("check", "run", "compare"):
         sub = commands.add_parser(action)
         sub.add_argument("--model", required=True)
         sub.add_argument("--port", type=int, default=8000)
         sub.add_argument("--suite", choices=("original", "new"), default="original")
-        if action == "run":
+        if action in ("run", "compare"):
             sub.add_argument("--per-family", type=int, choices=range(1, 31), default=1)
     args = parser.parse_args()
     if args.action == "report":
@@ -377,10 +381,36 @@ def main():
     )
     if args.action == "check":
         return
+    if args.action == "compare":
+        from .mab2_compare import compare
+
+        return compare(args, model, system, source_hash, selected, tools, grade, http)
+    status, _ = run_arm(args, model, system, source_hash, selected, tools, grade, http)
+    return status
+
+
+def run_arm(
+    args,
+    model,
+    system,
+    source_hash,
+    selected,
+    tools,
+    grade,
+    http,
+    *,
+    arm="direct",
+    transport=None,
+    parent=None,
+):
     output = (
-        args.root
-        / "runs/mab2"
-        / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:8])
+        parent / arm
+        if parent is not None
+        else (
+            args.root
+            / "runs/mab2"
+            / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:8])
+        )
     )
     output.mkdir(parents=True, mode=0o700)
     print(output, flush=True)
@@ -396,7 +426,8 @@ def main():
         "memory": False,
         "writes": "simulated",
         "tasks": [t["id"] for t in selected],
-        "tools": schemas_for(tools),
+        "arm": arm,
+        "tools": transport[0] if transport else schemas_for(tools),
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2))
     counts = Counter({"pass": 0, "fail": 0, "unscored": 0})
@@ -408,7 +439,7 @@ def main():
     ):
         for task in selected:
             with redirect_stdout(private), redirect_stderr(private):
-                row = episode(model, system, task, tools, grade, http)
+                row = episode(model, system, task, tools, grade, http, transport)
             row["chart_reads"] = sum(
                 e["stage"] == "tool" and e["method"] == "GET" and not e["failed"]
                 for e in row["http"]
@@ -441,7 +472,7 @@ def main():
             indent=2,
         )
     )
-    return int(bool(counts["unscored"] or counts["not_run"]))
+    return int(bool(counts["unscored"] or counts["not_run"])), output
 
 
 if __name__ == "__main__":

@@ -134,3 +134,56 @@ Check the stop reason. The original traces did not retain free text.
 Repeated calls count identical tool names and JSON arguments, even when
 they occurred several steps apart. They are a clue, not proof of a loop.
 Only explicit finishes reach the task grader.
+
+## Paired MCP experiment
+
+Keep the model and benchmark FHIR server running. From the repository root,
+refresh the dedicated benchmark environment once for the MCP SDK. Use the
+same model ID as above. No container rebuild is needed.
+
+```bash
+bash scripts/gb10.sh mab2 fetch
+bash scripts/gb10.sh mab2 compare --model "$MODEL" --suite original
+bash scripts/gb10.sh mab2 report
+```
+
+One invocation runs **30 episodes** by default. It selects one task from each
+of ten families and runs the same ten IDs in each arm. Use `--suite new` for
+a separate comparison on the additional families. Increasing
+`--per-family` to 30 runs 900 episodes per suite. Start small.
+
+| Arm | Execution | Model-visible change |
+|---|---|---|
+| direct | Local Python functions | Existing adapted Chen baseline |
+| mcp | MCP discovery and calls, in process | Identical tool descriptions, names, order and schemas |
+| mcp-flat | Same MCP server | Observation, condition and procedure searches move fields out of search_params |
+
+The model always uses Chat Completions. The harness is the MCP client. It
+discovers the tools and translates model calls into MCP calls. The server
+uses the same validators, restricted calculator, simulated orders and FHIR
+operations as the direct arm. The flat arm retains the explanation field
+and restores the nested arguments for the published tools and grader.
+The message log preserves what the model sent. The grading trace uses the
+restored arguments. The clinical chart server and its permissions are unchanged.
+
+All arms use the same prompt, eight decisions, no retries, fresh histories
+and the same private grader. The SDK requires a newer Pydantic, so rerun the
+direct arm in the same environment. Do not substitute a historical score.
+This is an adapted comparison, not a reproduction of the paper's model run.
+
+Read the printed comparison or open the local comparison.json. It reports
+task outcomes, protocol failures and paired changes. A gain means the second
+arm passed where the first failed. Missing or unscored pairs are excluded
+and reported. A protocol failure counts as a failed task. Inspect the number
+that reached grading alongside the number that passed.
+
+* Direct versus MCP checks transport parity. With identical model inputs,
+  investigate discrepancies in traces, runtime failures or sampling.
+* MCP versus flat MCP tests the effect of nesting. Fewer invalid calls with
+  unchanged success would indicate that a later step still fails.
+* Direct versus flat MCP estimates the combined change for this implementation.
+
+Runs use fixed arm order. Server warm-up and nondeterminism can affect results.
+Keep the snapshot and serving configuration fixed. Treat these previously
+inspected pilot tasks as development examples. Freeze the design before using
+held-out patients. A ten-task pilot cannot establish clinical usefulness.

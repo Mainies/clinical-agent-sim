@@ -20,7 +20,9 @@ def fields(schema):
     return names
 
 
-def invalid(function, tools):
+def invalid(function, tools, flat=False):
+    from .mab2_mcp import canonical
+
     name = function.get("name")
     try:
         args = json.loads(function["arguments"])
@@ -33,7 +35,7 @@ def invalid(function, tools):
     model = tools[name].input_schema
     allowed = fields(model.model_json_schema())
     try:
-        model.model_validate(args)
+        model.model_validate(canonical(name, args, flat))
     except ValidationError as exc:
         issues = []
         for error in exc.errors(include_input=False, include_context=False):
@@ -41,10 +43,12 @@ def invalid(function, tools):
             kind = error["type"]
             issues.append(f"{path or 'root'}={kind}")
         return ", ".join(issues[:8])
+    except (KeyError, ValueError):
+        return "expected flat arguments including explanation"
     return "valid on replay, inspect version or dispatch"
 
 
-def describe(row, tools):
+def describe(row, tools, flat=False):
     turns = [
         m.get("tool_calls") or [] for m in row["messages"] if m["role"] == "assistant"
     ]
@@ -73,7 +77,7 @@ def describe(row, tools):
         outcome = "multiple_calls" if turns[-1] else "no_call"
     elif status == "invalid_call":
         outcome = status
-        detail = invalid(turns[-1][0].get("function", {}), tools)
+        detail = invalid(turns[-1][0].get("function", {}), tools, flat)
     elif status == "step_limit":
         outcome = status
     else:
@@ -95,10 +99,19 @@ def report(root, directory, checkout, pin):
     from .mab2_upstream import load
 
     if directory is None:
-        logs = sorted((root / "runs/mab2").glob("*/episodes.jsonl"))
-        if not logs:
+        runs = sorted(
+            p
+            for p in (root / "runs/mab2").glob("*")
+            if (p / "episodes.jsonl").exists() or (p / "direct/episodes.jsonl").exists()
+        )
+        if not runs:
             raise SystemExit("No saved MedAgentBench v2 runs found.")
-        directory = logs[-1].parent
+        directory = runs[-1]
+    if (directory / "direct").is_dir():
+        for arm in ("direct", "mcp", "mcp-flat"):
+            if (directory / arm / "episodes.jsonl").exists():
+                report(root, directory / arm, checkout, pin)
+        return
     manifest = json.loads((directory / "manifest.json").read_text())
     if manifest["upstream"] != pin or manifest["suite"] not in ("original", "new"):
         raise SystemExit("Unsupported benchmark revision or suite.")
@@ -107,11 +120,12 @@ def report(root, directory, checkout, pin):
     # No transport, dispatch or grading. Only the input validators are used.
     _, _, tools, _ = load(path, manifest["suite"], http=None)
     counts = Counter()
-    print("Suite", manifest["suite"])
+    arm = manifest.get("arm", "direct")
+    print("Suite", manifest["suite"], arm)
     with (directory / "episodes.jsonl").open() as log:
         for line in log:
             row = json.loads(line)
-            outcome, description = describe(row, tools)
+            outcome, description = describe(row, tools, arm == "mcp-flat")
             counts[outcome] += 1
             print(description)
     print("Recorded", sum(counts.values()), "of", len(manifest["tasks"]), dict(counts))

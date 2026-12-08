@@ -163,7 +163,7 @@ case "${1:-help}" in
         if [[ ${1:-} == fetch ]]; then
             prepare_uv
             # The upstream tool definitions import the SDK even with local inference.
-            venv mab2 3.12 openai==1.76.0 pydantic==2.11.3 httpx==0.28.1 'requests>=2.32.3,<3'
+            venv mab2 3.12 openai==1.76.0 pydantic==2.14.4 mcp==2.3.0 httpx==0.28.1 'requests>=2.32.3,<3'
         fi
         [[ -x "$envs/mab2/bin/python" && -s "$state/mab2.freeze" ]] || fail 'Run bash scripts/gb10.sh mab2 fetch first'
         bypass="${no_proxy:-${NO_PROXY:-}},127.0.0.1,localhost"
@@ -209,7 +209,7 @@ case "${1:-help}" in
         bench status ;;
     help|-h|--help)
         echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
-        echo 'bash scripts/gb10.sh mab2 {fetch|check|run|report} [options]  (docs/GB10_MAB2.md)'
+        echo 'bash scripts/gb10.sh mab2 {fetch|check|run|compare|report} [options]  (docs/GB10_MAB2.md)'
         echo 'Retry individual installation stages with stanford, clinseek-env or images.' ;;
     *) fail "Unknown step: $1" ;;
 esac

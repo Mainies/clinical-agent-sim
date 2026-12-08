@@ -188,7 +188,7 @@ class UpstreamIntegration(unittest.TestCase):
                     "mab2",
                     "--root",
                     tmp,
-                    "run",
+                    "compare" if suite == "new" else "run",
                     "--model",
                     "fixture",
                     "--suite",
@@ -203,8 +203,14 @@ class UpstreamIntegration(unittest.TestCase):
                     redirect_stdout(None),
                 ):
                     self.assertEqual(mab2.main(), 0)
-            summaries = list((root / "runs/mab2").glob("*/summary.json"))
-            self.assertEqual(len(summaries), 2)
+            summaries = list((root / "runs/mab2").rglob("summary.json"))
+            self.assertEqual(len(summaries), 4)
+            comparison = json.loads(
+                next((root / "runs/mab2").glob("*/comparison.json")).read_text()
+            )
+            for pair in comparison["comparisons"].values():
+                self.assertEqual(pair["paired"], 10)
+                self.assertEqual(pair["delta_percentage_points"], 0)
             for path in summaries:
                 summary = json.loads(path.read_text())
                 self.assertEqual(len(summary["families"]), 10)
@@ -230,3 +236,34 @@ class UpstreamIntegration(unittest.TestCase):
                 network.assert_not_called()
                 self.assertIn("Recorded", str(output.call_args))
                 self.assertNotIn("private-id", str(output.call_args_list))
+
+    def test_mcp_search_equivalence_and_bad_nested_argument(self):
+        from clinical_sim.mab2 import calculate, schemas_for
+        from clinical_sim.mab2_mcp import session
+
+        _, _, tools, _ = self.load_fixture("original")
+        self.http.get.return_value.json.return_value = {
+            "resourceType": "Bundle",
+            "entry": [],
+        }
+        schemas = schemas_for(tools)
+        name = "fhir_observation_search"
+        params = {"patient": "synthetic", "code": "K"}
+        nested = {"search_params": params, "explanation": "lookup"}
+        with session(tools, calculate, schemas, False) as (shown, call):
+            self.assertEqual(schemas, shown)
+            bad = call(name, {**nested, "search_params": json.dumps(params)})
+            self.assertEqual(bad["invalid"], "ValidationError")
+            self.http.get.assert_not_called()
+            first = call(name, nested)
+            self.assertEqual(call("calculator", {"expression": "2+3"})["result"], 5)
+        with session(tools, calculate, schemas, True) as (shown, call):
+            spec = next(s["function"] for s in shown if s["function"]["name"] == name)
+            self.assertEqual(
+                set(spec["parameters"]["required"]), {"patient", "code", "explanation"}
+            )
+            second = call(name, {**params, "explanation": "lookup"})
+        self.assertEqual(first, second)
+        self.assertEqual(first["arguments"], nested)
+        self.assertEqual(self.http.get.call_count, 2)
+        self.assertEqual(*self.http.get.call_args_list)
