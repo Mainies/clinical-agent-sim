@@ -83,6 +83,8 @@ export MIMIC_FHIR_BASE=http://127.0.0.1:8240/fhir
 
 Open [the chart-only viewer](http://127.0.0.1:8241/). Use the catalogue entry point above. This viewer disables model and transcription requests for these releases. The project loader also checks adjacent manifests for direct loads. Independent clients of the server can bypass application policy. Keep network isolation and access controls at the authorised site. Private SGLang inference is a separate future decision.
 
+After navigation, [build a private browser review](BENCHMARK_READER.md) to inspect each question, returned evidence, exclusions and tool trace.
+
 ## Verification on the public demo
 
 The public 2.2 demo rebuild selected 43 of 275 admissions from 26 people, matching prior patient multiplicities. All 43 bundles passed the local R4 validator without errors and round-tripped through a dedicated HAPI instance. The v2 build reconciled 7,807 projected rows including admission demographics and passed 122 native date-search checks. HAPI reported 37,342 warnings. The largest groups concerned shifted calendar years, local code systems, missing resource narratives and missing observation performers. Preserve source gaps. Review decimal range and whitespace warnings before quantitative use. This is base R4 structural evidence only. All 86 scripted navigation checks passed. Of 43 charts, 34 have triage and 18 have medication events. The other questions test missing information. No model accuracy was measured. Full credentialled data, scale and independent clinical review remain unverified.

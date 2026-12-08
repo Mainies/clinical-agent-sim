@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chart review · Recorded evaluations</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#182e39;background:#f4f6f6;font:15px/1.5 system-ui,sans-serif}
+header{background:#153644;color:white;display:flex;align-items:center;gap:12px;padding:14px 3%;flex-wrap:wrap}
+header strong{font-size:20px;margin-right:auto}button,select,input,textarea{font:inherit;padding:7px 10px;border:1px solid #bac9cc;background:white;color:#173744;border-radius:5px;max-width:100%}
+button,summary,select{cursor:pointer}button:hover,button:focus{background:#e2f3f0}summary{font-weight:620;color:#095d62;padding:8px 0}
+.layout{display:grid;grid-template-columns:265px minmax(0,1fr);max-width:1760px;margin:auto}
+aside{padding:18px 12px;position:sticky;top:0;height:100vh;overflow:auto;border-right:1px solid #d0dcde}
+aside input,aside select,aside button{width:100%;margin:3px 0;text-align:left}
+aside button[aria-current=true]{background:#d7efea;border-color:#167875}
+main{padding:22px 3%;min-width:0;overflow-wrap:anywhere}h1{font-size:26px;line-height:1.2;margin:10px 0}h2{font-size:19px;margin:0 0 9px}h3{font-size:16px;margin:12px 0 5px}p{margin:6px 0 12px}
+section,article{background:white;border:1px solid #d2dcdf;border-radius:6px;padding:16px;margin:12px 0;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:14px}
+.grid article{margin:0}.small,small{font-size:13px;color:#49616c}small{display:block}
+.flag{color:#a23a12;font-weight:650}.ok{color:#096658;font-weight:650}.question{font:19px/1.48 Georgia,serif}
+table{border-collapse:collapse;font-size:14px;width:100%;text-align:left}td,th{padding:8px;vertical-align:top;border-bottom:1px solid #d6e0e2}
+th{background:#edf3f4}tr.target{background:#f0faf6}.scroll{overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:380px;overflow:auto;padding:10px;background:#f0f4f5;font-size:13px}
+details+details{border-top:1px solid #e0e6e7}.answer{max-height:620px;overflow:auto;padding-right:8px}.answer h1,.answer h2{font-size:17px}
+textarea{width:100%;min-height:85px}label{display:block;margin:6px 0}#notice{font-size:13px}.line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.line strong{margin-right:auto}
+@media(max-width:780px){.layout{display:block}aside{height:auto;position:static}#list{max-height:180px;overflow:auto}}
+@media print{aside,header button,#notice,.line button{display:none}.layout,.grid{display:block}.answer,pre,.scroll{overflow:visible;max-height:none}body{background:white}}
+</style></head><body>
+<header><strong>Chart review</strong>Private · Offline <span id="notice">Export notes before closing</span>
+<button id="save">Export reviews</button><button id="load">Load reviews</button><input id="file" type="file" accept=".json" hidden></header>
+<div class="layout"><aside>
+<label>Evaluation<select id="suite"></select></label>
+<label>Task<select id="task"><option value="">All tasks</option></select></label>
+<label>Show<select id="filter"><option value="">All questions</option><option value="flag">Recorded errors</option><option value="empty">Empty inventories</option><option value="positive">With target evidence</option><option value="unreviewed">Awaiting my review</option></select></label>
+<label>Find a chart or question<input id="find" type="search"></label>
+<p id="count" class="small"></p><nav id="list" aria-label="Questions"></nav></aside>
+<main id="main"></main></div>
+<script>/*LICENSE*/
+/*MARKDOWN*/</script>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>/*READER*/</script></body></html>

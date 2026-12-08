@@ -6,17 +6,18 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = """
-__init__ agent api_smoke app capabilities chart_operations clinical_time clinical_views consolidate convert events
+__init__ agent api_smoke app benchmark_reader capabilities chart_operations clinical_time clinical_views consolidate convert events
 evidence fhir_access followup gemma_output graph_runner harness mcp_client mcp_server
 mimic mimic_extract mimic_quality mimic_pipeline mimic_smoke navigation navigation_script provenance rendering review_access
 snapshot speech task_skills trace_review view_access view_eval working_memory
 """.split()
 FILES = """
 requirements.lock.txt requirements-mimic.txt config/compact.json config/focused.json
-config/shared-views.json config/mimic/infection-v1.json tests/test_mimic_pipeline.py tests/test_clinical_time.py tests/test_mimic_quality.py
+config/shared-views.json config/mimic/infection-v1.json tests/test_mimic_pipeline.py tests/test_clinical_time.py tests/test_mimic_quality.py tests/test_benchmark_reader.py
 scripts/fetch_validator.py scripts/fetch_hapi_server.py scripts/ValidateR4.java
 scripts/run_fhir_server.sh clinical_sim/static/app.js clinical_sim/static/index.html
 clinical_sim/static/markdown-it.LICENSE clinical_sim/static/markdown-it.min.js
+clinical_sim/static/benchmark_reader.html clinical_sim/static/benchmark_reader.js docs/BENCHMARK_READER.md
 clinical_sim/static/style.css clinical_sim/static/voice.js docs/MIMIC_PIPELINE.md docs/CLINICAL_DATA_CONTRACT.md
 """.split()
 
