@@ -1,13 +1,15 @@
 """Reusable development sets. No patient datasets, network or credentials."""
 import json
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from clinical_sim.agent import ModelConfig, RunLog
 from clinical_sim.graph_runner import ConsultationEngine
 from clinical_sim.harness import Profile
-from clinical_sim.view_eval import (ROOT, build, candidates, exercise, read, review_item,
+from clinical_sim.view_eval import (ROOT, build, candidates, exercise, read, release_source, review_item,
                                     source, write)
 from test_agent import FakeModel, answer, call
 
@@ -35,6 +37,38 @@ class ViewEvaluationTests(unittest.TestCase):
         write(second / 'questions.json', [])
         with self.assertRaises(ValueError):
             candidates(second)
+
+    def test_legacy_scope_is_reconstructed_without_relaxing_pins_or_host_policy(self):
+        chart = 'example-a'
+        def publication(*args):
+            access, pin = source(*args)
+            access.snapshot_info['documentation_policy'] = 'Newly exposed metadata'
+            access.chart_only = True
+            return access, pin
+
+        with patch('clinical_sim.view_eval.source', side_effect=publication):
+            with self.assertRaisesRegex(ValueError, 'public scope'):
+                release_source(self.folder, self.manifest, chart)
+            del self.manifest['scope_version']
+            access, _ = release_source(self.folder, self.manifest, chart)
+            self.assertTrue(access.chart_only)
+            self.assertNotIn('documentation_policy', access.snapshot_info)
+            self.manifest['snapshots'][chart]['scope']['task_policy'] = 'Changed'
+            with self.assertRaisesRegex(ValueError, 'public scope'):
+                release_source(self.folder, self.manifest, chart)
+
+    def test_navigation_provider_survives_cli_module_identity(self):
+        # As with python -m, execute the module under a different name.
+        cli = runpy.run_path(str(ROOT / 'clinical_sim/view_eval.py'),
+                             run_name='clinical_sim._cli_test')
+        def restricted_access(*args):
+            access, pin = release_source(*args)
+            access.chart_only = True
+            return access, pin
+
+        with patch.dict(cli['exercise'].__globals__, release_source=restricted_access):
+            reports = cli['exercise'](self.folder, self.root / 'restricted')
+        self.assertTrue(all(r['navigation_verified'] for r in reports))
 
     def test_script_handles_absence_ambiguity_and_documents(self):
         reports = {r['item']: r for r in exercise(self.folder, self.root / 'runs')}

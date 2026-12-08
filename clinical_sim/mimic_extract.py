@@ -3,6 +3,8 @@ import hashlib
 from pathlib import Path
 import re
 
+from .clinical_time import sql_clock
+
 RULES = Path(__file__).resolve().parents[1] / 'config/mimic/infection-v1.json'
 VITALS = '220045 220050 220051 220052 220179 220180 220181 220210 220277 223761 223762'.split()
 STRICT = ('labs', 'medication_events', 'microbiology_results', 'icu_vitals')
@@ -75,7 +77,7 @@ def select(db, rules, limit, include=None, exclude=None):
         if not matched:
             raise ValueError('No dictionary codes matched the screen')
         db.executemany('INSERT INTO eligible_codes VALUES (?,?)', sorted(matched))
-    db.execute("""
+    db.execute(f"""
         CREATE TEMP TABLE screened AS
         WITH first_codes AS (
             SELECT subject_id, hadm_id, count(*) AS n, bool_or(c.code IS NOT NULL) AS hit,
@@ -84,9 +86,11 @@ def select(db, rules, limit, include=None, exclude=None):
               ON d.icd_version::INTEGER=c.version AND upper(replace(trim(d.icd_code),'.',''))=c.code
             WHERE seq_num::INTEGER=1 GROUP BY subject_id,hadm_id
         ), base AS (
-            SELECT a.subject_id,a.hadm_id,a.admission_type,a.admittime::TIMESTAMP AS start_at,
-                   start_at + INTERVAL '24 hours' AS cutoff, a.dischtime::TIMESTAMP AS discharged,
-                   a.deathtime::TIMESTAMP AS died, p.gender,
+            SELECT a.subject_id,a.hadm_id,a.admission_type,trim(a.admittime::VARCHAR) AS admission_clock,
+                   {sql_clock('a.admittime')} AS start_at,
+                   start_at + INTERVAL '24 hours' AS cutoff, {sql_clock('a.dischtime')} AS discharged,
+                   {sql_clock('a.deathtime')} AS died,
+                   nullif(trim(a.deathtime::VARCHAR), '') IS NOT NULL AS has_death_clock, p.gender,
                    p.anchor_age::INT + year(start_at) - p.anchor_year::INT AS approximate_age,
                    p.anchor_age::INT >= 90 AS age_top_coded, f.n,f.hit,f.first_code,
                    p.subject_id IS NOT NULL AS linked
@@ -102,6 +106,7 @@ def select(db, rules, limit, include=None, exclude=None):
           WHEN ? AND n>1 THEN 'ambiguous_first'
           WHEN ? AND NOT coalesce(hit,false) THEN 'outside_screen'
           WHEN start_at IS NULL OR discharged IS NULL OR discharged<start_at THEN 'invalid_interval'
+          WHEN has_death_clock AND died IS NULL THEN 'uncertain_death_time'
           WHEN died<=cutoff THEN 'died_by_cutoff'
           WHEN discharged<cutoff THEN 'left_before_cutoff'
           ELSE 'eligible' END AS reason FROM base
@@ -117,13 +122,29 @@ def link_ed(db, enabled):
     if not enabled:
         db.execute('CREATE TEMP TABLE visits AS SELECT *,NULL::TIMESTAMP AS arrival FROM cohort')
         return
+    db.execute(f"""
+        CREATE TEMP TABLE linked_ed AS
+        WITH times AS (
+            SELECT c.hadm_id,c.start_at,c.cutoff,e.stay_id,
+                   trim(e.intime::VARCHAR) AS arrival_clock,
+                   {sql_clock('e.intime')} AS arrival,{sql_clock('e.outtime')} AS departure
+            FROM cohort c JOIN edstays e ON c.subject_id=e.subject_id AND c.hadm_id=e.hadm_id
+        ), eligible AS (
+            SELECT *, CASE
+                WHEN arrival IS NULL OR departure IS NULL OR departure<arrival THEN 'uncertain'
+                WHEN arrival>start_at OR departure>cutoff THEN 'outside_stay'
+            END AS exclusion FROM times
+        )
+        SELECT *, coalesce(exclusion, CASE WHEN row_number() OVER (
+            PARTITION BY hadm_id,exclusion ORDER BY arrival DESC,stay_id
+        )=1 THEN 'selected' ELSE 'superseded' END) AS bucket FROM eligible
+    """)
+    db.execute("""INSERT INTO clock_counts
+                  SELECT hadm_id,'edstays',bucket,count(*) FROM linked_ed GROUP BY hadm_id,bucket""")
     db.execute("""
         CREATE TEMP TABLE visits AS
-        SELECT c.*,e.stay_id,e.intime::TIMESTAMP AS arrival,e.outtime::TIMESTAMP AS departure
-        FROM cohort c LEFT JOIN edstays e ON c.subject_id=e.subject_id AND c.hadm_id=e.hadm_id
-          AND e.intime::TIMESTAMP<=c.start_at
-          AND e.outtime::TIMESTAMP BETWEEN e.intime::TIMESTAMP AND c.cutoff
-        QUALIFY row_number() OVER (PARTITION BY c.hadm_id ORDER BY arrival DESC,e.stay_id)=1
+        SELECT c.*,e.stay_id,e.arrival_clock,e.arrival,e.departure
+        FROM cohort c LEFT JOIN linked_ed e ON c.hadm_id=e.hadm_id AND e.bucket='selected'
     """)
 
 
@@ -136,8 +157,9 @@ def timed(db, section, table, fields, joins='', where='true'):
     db.execute(f"""
         CREATE OR REPLACE TEMP TABLE batch AS
         WITH linked AS (
-          SELECT c.hadm_id,c.start_at,c.cutoff,c.arrival,e.charttime::TIMESTAMP AS observed,
-                 e.storetime::TIMESTAMP AS available,{fields}
+          SELECT c.hadm_id,c.start_at,c.cutoff,c.arrival,
+                 trim(e.charttime::VARCHAR) AS event_clock,trim(e.storetime::VARCHAR) AS stored_clock,
+                 {sql_clock('e.charttime')} AS observed,{sql_clock('e.storetime')} AS available,{fields}
           FROM {table} e JOIN visits c ON e.subject_id=c.subject_id AND e.hadm_id=c.hadm_id
           {joins} WHERE {where}
         )
@@ -153,6 +175,8 @@ def timed(db, section, table, fields, joins='', where='true'):
           * EXCLUDE(hadm_id,start_at,cutoff,arrival,observed,available)
         FROM linked
     """)
+    db.execute("""INSERT INTO clock_counts
+                  SELECT hadm_id,?,bucket,count(*) FROM batch GROUP BY hadm_id,bucket""", [section])
     counts = dict(db.execute('SELECT bucket,count(*) FROM batch GROUP BY bucket').fetchall())
     # Field names come only from the explicit projections above.
     names = [col[0] for col in db.execute('SELECT * FROM batch LIMIT 0').description][2:]
@@ -163,6 +187,12 @@ def timed(db, section, table, fields, joins='', where='true'):
 
 
 def extract(db, icu, ed):
+    # A one-to-many dictionary join would inflate both the event and audit counts.
+    for table in (['d_labitems', 'd_items'] if icu else ['d_labitems']):
+        if db.execute(f'SELECT 1 FROM {table} WHERE itemid IS NOT NULL '
+                      'GROUP BY itemid HAVING count(*) > 1 LIMIT 1').fetchone():
+            raise ValueError(f'Duplicate itemid in {table}')
+    db.execute('CREATE TEMP TABLE clock_counts(hadm_id VARCHAR, stream VARCHAR, bucket VARCHAR, n BIGINT)')
     link_ed(db, ed)
     db.execute('CREATE TEMP TABLE events(hadm_id VARCHAR, section VARCHAR, payload VARCHAR)')
     audit = {}
@@ -187,13 +217,23 @@ def extract(db, icu, ed):
             ('home_medications_charttime_only', 'medrecon', 'e.name'),
         ]:
             triage = section == 'triage'
-            clock = 'c.arrival' if triage else 'e.charttime::TIMESTAMP'
+            clock = 'c.arrival' if triage else sql_clock('e.charttime')
+            original = 'c.arrival_clock' if triage else 'trim(e.charttime::VARCHAR)'
             key = 'arrival_hour' if triage else 'chart_hour'
             db.execute(f"""
-                INSERT INTO events SELECT c.hadm_id,'{section}',to_json(payload)
+                CREATE OR REPLACE TEMP TABLE ed_batch AS
+                SELECT c.hadm_id,
+                    CASE WHEN observed IS NULL THEN 'uncertain'
+                         WHEN observed BETWEEN c.arrival AND c.departure THEN '{section}'
+                         ELSE 'outside_stay' END AS bucket,
+                    to_json(payload) AS payload
                 FROM visits c JOIN {table} e ON c.subject_id=e.subject_id AND c.stay_id=e.stay_id,
-                LATERAL (SELECT (epoch_us({clock})-epoch_us(c.start_at))/3600000000.0 AS {key},
-                                {fields}) payload
-                WHERE {clock} BETWEEN c.arrival AND c.departure
+                LATERAL (SELECT {clock} AS observed) t,
+                LATERAL (SELECT (epoch_us(observed)-epoch_us(c.start_at))/3600000000.0 AS {key},
+                                {original} AS event_clock,{fields}) payload
             """)
+            db.execute("""INSERT INTO clock_counts
+                          SELECT hadm_id,?,bucket,count(*) FROM ed_batch GROUP BY hadm_id,bucket""", [section])
+            db.execute('INSERT INTO events SELECT * FROM ed_batch WHERE bucket=?', [section])
+            audit[section] = dict(db.execute('SELECT bucket,count(*) FROM ed_batch GROUP BY bucket').fetchall())
     return audit

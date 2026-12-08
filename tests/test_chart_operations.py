@@ -2,7 +2,8 @@
 import unittest
 
 from clinical_sim.chart_operations import build_operations, dependencies
-from clinical_sim.mimic import extensions
+from clinical_sim.clinical_views import record_context
+from clinical_sim.mimic import EXT, extensions
 from clinical_sim.navigation import OBSERVATION_CATEGORY
 from clinical_sim.reference_patient import compile_chart
 
@@ -20,6 +21,30 @@ def lab(identity, hour, unit='mmol/L'):
 
 
 class ChartOperations(unittest.TestCase):
+    def test_browser_context_and_review_keep_source_units_clock_and_prohibition(self):
+        result = lab('qualified', 0)
+        del result['valueQuantity']
+        result.update(valueString='<5', meta={'versionId': '2'}, extension=[
+            {'url': EXT+'source-row', 'valueString': '{"unit":"mg/L","unrelated":"omit"}'},
+            {'url': EXT+'source-row', 'valueString': 'invalid'},
+            {'url': EXT+'source-unit', 'valueString': 'mg/L'},
+            {'url': EXT+'clock-basis', 'valueCode': 'deidentified-wall-clock'},
+            {'url': EXT+'stored-clock', 'valueDateTime': '2026-01-02T08:00:00+00:00'},
+        ])
+        order = dict(resourceType='MedicationRequest', id='stop', doNotPerform=True, status='active')
+        records = [result, order]
+        context = record_context(records)
+        self.assertEqual(context['Observation/qualified'], {
+            'version': '2', 'units': ['mg/L'], 'clock_basis': 'deidentified-wall-clock',
+            'stored_clock': '2026-01-02T08:00:00+00:00',
+        })
+        self.assertEqual(context['MedicationRequest/stop'], {'do_not_perform': True})
+        operations = build_operations(records)
+        row = fields(operations['lab_trends'][0])
+        self.assertEqual((row['Result'], row['Source unit']), ('<5', 'mg/L'))
+        self.assertEqual(row['Stored (documentation proxy)'], context['Observation/qualified']['stored_clock'])
+        self.assertEqual(fields(operations['medication_review'][0])['Do not perform'], 'True')
+
     def test_robin_morning_review_and_linked_orders(self):
         bundle, _, refs = compile_chart()
         records = {e['request']['url']: e['resource'] for e in bundle['entry']}

@@ -20,6 +20,9 @@ def main(argv=None, *, engine_factory=ConsultationEngine):
     args = parser.parse_args(argv)
     if not args.question.strip():
         parser.error('A question is required')
+    access, digest = load_snapshot(args.bundle, args.fhir_base)
+    if access.chart_only:
+        parser.error('This chart is for chart review only')
     profile = Profile.load(args.profile or Path(__file__).resolve().parents[1] / 'config/compact.json')
     if args.medgemma:
         from . import medgemma
@@ -30,7 +33,6 @@ def main(argv=None, *, engine_factory=ConsultationEngine):
     else:
         config = profile.configure(ModelConfig.from_env())
     config.validate()
-    access, digest = load_snapshot(args.bundle, args.fhir_base)
     log = RunLog(args.runs)
     (log.directory / 'snapshot.public.json').write_text(json.dumps(access.public_bundle))
     log.emit('workspace_context', patient=access.patient_ref, bundle_sha256=digest,

@@ -1,5 +1,6 @@
 /* Deterministic chart presentation. No clinical inference or unit conversion. */
 const ChartFormat = (() => {
+  const ext = 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/';
   function concept(c) { return c?.text || c?.coding?.map(x => x.display || x.code).filter(Boolean).join(' · ') || ''; }
   function period(p) { return [p?.start, p?.end].filter(Boolean).join(' → '); }
   function relativeTime(r) {
@@ -7,8 +8,9 @@ const ChartFormat = (() => {
     const get = name => r.extension?.find(e => e.url === prefix + name)?.valueDecimal;
     const observed = get('observed-hour'), available = get('available-hour');
     const hour = value => `${value >= 0 ? '+' : ''}${Number(value.toFixed(3))} h`;
-    return [observed !== undefined && `Observed: admission ${hour(observed)}`,
-      available !== undefined && `Recorded: admission ${hour(available)}`].filter(Boolean).join('\n');
+    const administration = r.resourceType === 'MedicationAdministration';
+    return [observed !== undefined && `${administration ? 'Event' : 'Observed'}: admission ${hour(observed)}`,
+      available !== undefined && `${administration ? 'Documented' : 'Recorded'}: admission ${hour(available)}`].filter(Boolean).join('\n');
   }
   function quantity(q) {
     if (!q) return '';
@@ -16,7 +18,7 @@ const ChartFormat = (() => {
   }
   function range(r) { return `${r.low ? quantity(r.low) : '[lower bound missing]'} – ${r.high ? quantity(r.high) : '[upper bound missing]'}`; }
   function ratio(r) { return `${quantity(r.numerator) || '[numerator missing]'} / ${quantity(r.denominator) || '[denominator missing]'}`; }
-  function value(r) {
+  function value(r, context = {}) {
     let primary = '';
     if (r.valueQuantity) primary = quantity(r.valueQuantity);
     else if (r.valueCodeableConcept) primary = concept(r.valueCodeableConcept);
@@ -28,8 +30,10 @@ const ChartFormat = (() => {
         if (r[key] !== undefined) { primary = String(r[key]); break; }
       }
     }
-    const sourceUnit = r.extension?.find(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/source-unit')?.valueString;
-    if (primary && sourceUnit && !r.valueQuantity) primary += ` ${sourceUnit}`;
+    const units = context.units || (r.extension || []).filter(e => e.url === ext+'source-unit').map(e => e.valueString).filter(Boolean);
+    if (primary && units.length && !r.valueQuantity) {
+      primary += units.length === 1 ? ' '+units[0] : ' (conflicting source units: '+units.join(', ')+')';
+    }
     const populated = Object.keys(r).filter(k => k.startsWith('value') && r[k] !== undefined);
     if (!primary && populated.length) primary = `Value recorded as ${populated.join(', ')}; inspect FHIR for full details`;
     const components = (r.component || []).map(x => `${concept(x.code) || 'Component'}: ${value(x)}${x.interpretation?.length ? ' [' + x.interpretation.map(concept).join(', ') + ']' : ''}`);
@@ -72,8 +76,15 @@ const ChartFormat = (() => {
     if (d.patientInstruction) lines.push(d.patientInstruction);
     return lines.filter(Boolean);
   }
-  function recordLines(r, {includeOffsets = true} = {}) {
-    const lines = [r.resourceType, r.status && `Status: ${r.status}`, r.intent && `Intent: ${r.intent}`,
+  function clockLines(context) {
+    return [context.clock_basis === 'deidentified-wall-clock' && 'Deidentified wall clock. Offset is synthetic.',
+      context.stored_clock && `Stored (documentation proxy): ${context.stored_clock}`].filter(Boolean);
+  }
+  function recordLines(r, {includeOffsets = true, context = {}} = {}) {
+    const prohibited = r.doNotPerform ?? context.do_not_perform;
+    const lines = [r.resourceType, prohibited === true && 'Do not perform this order',
+      prohibited === false && 'Do not perform flag: false',
+      r.status && `Status: ${r.status}`, r.intent && `Intent: ${r.intent}`,
       concept(r.clinicalStatus) && `Clinical status: ${concept(r.clinicalStatus)}`,
       concept(r.verificationStatus) && `Verification: ${concept(r.verificationStatus)}`,
       r.criticality && `Criticality: ${r.criticality}`, period(r.period), r.onsetDateTime && `Onset: ${r.onsetDateTime}`,
@@ -82,6 +93,7 @@ const ChartFormat = (() => {
       ...[].concat(r.statusReason || []).map(x => `Status reason: ${concept(x)}`),
       ...(r.dosageInstruction || []).flatMap(dosage), ...(r.dosage ? dosage(r.dosage) : []),
       includeOffsets && relativeTime(r),
+      ...clockLines(context),
       ...(r.extension || []).filter(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/time-assurance').map(e => e.valueString),
       ...(r.note || []).map(x => x.text)].filter(Boolean);
     for (const reaction of r.reaction || []) {
@@ -134,11 +146,12 @@ const ChartFormat = (() => {
     }
     return {patient, demographic, rows, identifiers, contact, banner:[gender !== 'Not recorded' && gender, age].filter(Boolean).join(' · '), text};
   }
-  function admissionDetails(r) {
+  function admissionDetails(r, context = {}) {
     const cutoff = r.extension?.find(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/cutoff-hour')?.valueDecimal;
     const rows = [['Admission type', (r.type || []).map(concept).filter(Boolean).join(' · ') || 'Not recorded'],
       ['Admitted', r.period?.start || 'Date not recorded'], ['Discharged', r.period?.end || 'Not recorded']];
     if (r.status && r.status !== 'unknown') rows.push(['Visit status', r.status]);
+    if (context.clock_basis === 'deidentified-wall-clock') rows.push(['Clock basis','Deidentified wall clock. Offset is synthetic.']);
     if (Number.isFinite(cutoff)) rows.push(['Chart available through', `${cutoff} hours after admission`]);
     if (r.serviceProvider?.display) rows.push(['Organisation', r.serviceProvider.display]);
     for (const location of r.location || []) if (location.location?.display) rows.push(['Location', location.location.display]);
@@ -183,9 +196,9 @@ const ChartFormat = (() => {
     const notes = (r.note || []).map(n => n.text).filter(text => text?.startsWith('Source flag:'));
     return [...ranges, ...flags, ...notes].filter(Boolean).join('\n');
   }
-  function observedTime(r) {
+  function observedTime(r, context = {}) {
     return [relativeTime(r), r.effectiveDateTime || r.effectiveInstant || period(r.effectivePeriod),
-      r.issued && `Issued: ${r.issued}`, timeAssurance(r)].filter(Boolean).join('\n');
+      r.issued && `Issued: ${r.issued}`, ...clockLines(context), timeAssurance(r)].filter(Boolean).join('\n');
   }
   function timeAssurance(r) {
     return r.extension?.find(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/time-assurance')?.valueString;
@@ -195,16 +208,51 @@ const ChartFormat = (() => {
   function observationOrder(records) {
     const scales = new Set();
     const rows = records.map(r => {
-      const hour = r.extension?.find(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/observed-hour')?.valueDecimal;
-      if (Number.isFinite(hour)) { scales.add('relative'); return {r, time:hour}; }
-      const iso = r.effectiveDateTime || r.effectiveInstant;
-      if (iso && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(iso) && Number.isFinite(Date.parse(iso))) {
-        scales.add('absolute');
-        return {r, time:Date.parse(iso)};
+      const iso = r.effectiveDateTime || r.effectiveInstant || r.effectivePeriod?.start;
+      // Date.parse drops sub-millisecond precision. Compare the exact fractional
+      // digits separately after normalising the whole second and zone offset.
+      const match = iso?.match(/^(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/);
+      const second = match && Date.parse(match[1]+match[3]);
+      if (Number.isFinite(second)) {
+        const basis = r.extension?.find(e => e.url === ext+'clock-basis')?.valueCode;
+        scales.add('calendar:'+(basis || 'recorded'));
+        return {r, time:second, fraction:(match[2] || '').replace(/0+$/, '')};
+      }
+      const offsets = [...(r.extension || []), ...(r.effectivePeriod?.extension || [])]
+        .filter(e => e.url === ext+'observed-hour' && Number.isFinite(e.valueDecimal)).map(e => e.valueDecimal);
+      const hour = offsets[0];
+      if (new Set(offsets).size === 1) {
+        const visit = r.encounter?.reference;
+        scales.add(visit ? 'relative:'+visit : null);
+        return {r, time:hour};
       }
       return {r, time:-Infinity};
     });
-    return scales.size === 1 ? rows.sort((a,b) => b.time - a.time).map(row => row.r) : null;
+    if (scales.size !== 1 || scales.has(null)) return null;
+    return rows.sort((a,b) => {
+      if (a.time !== b.time) return b.time - a.time;
+      return a.fraction === b.fraction ? 0 : a.fraction < b.fraction ? 1 : -1;
+    }).map(row => row.r);
+  }
+  function encounterScope(chart) {
+    const visits = chart.resources.filter(r => r.resourceType === 'Encounter');
+    const target = chart.snapshot_info?.encounter_reference;
+    const visit = target ? visits.find(r => resourceRef(r) === target) : visits.length === 1 ? visits[0] : undefined;
+    const cutoff = visit?.extension?.find(e => e.url === ext+'cutoff-hour')?.valueDecimal;
+    return {visits, target, visit, cutoff};
+  }
+  function visitReference(r) {
+    return r.resourceType === 'Encounter' ? resourceRef(r) : r.encounter?.reference || r.context?.reference;
+  }
+  function presentationGroups(index, scope) {
+    const entries = viewEntries(index,'presentation');
+    const shown = scope.target ? entries.filter(e => visitReference(e.r) === scope.target) : entries.slice(0,3);
+    const included = new Set(shown);
+    return {shown, remaining:entries.filter(e => !included.has(e))};
+  }
+  function scopeNotice(scope) {
+    return [...new Set([scope.temporal_policy, scope.clock_policy, scope.coverage_policy, scope.documentation_policy,
+      scope.ed_unit_policy, scope.task_policy].filter(s => typeof s === 'string' && s.trim()))].join(' ');
   }
   // Build from visible fields once per successful chart load. Never index raw JSON,
   // encoded attachments, hidden construction fields, or another patient's chart.
@@ -230,6 +278,8 @@ const ChartFormat = (() => {
     }
     return chart.resources.map(r => {
       const ref = resourceRef(r);
+      const metadata = chart.record_context?.[ref];
+      const context = metadata && metadata.version === r.meta?.versionId ? metadata : {};
       const section = chart.sections?.[ref] || legacySection(r);
       const med = resources.get(r.medicationReference?.reference);
       const label = concept(r.medicationCodeableConcept) || concept(med?.code) || r.medicationReference?.display || title(r);
@@ -237,10 +287,10 @@ const ChartFormat = (() => {
       // Keep the view's explicit distinction between event and documentation clocks.
       const sourceRows = viewNames.map(name => shared[name]).filter(Boolean);
       const hasOffsets = sourceRows.some(row => row.fields.some(f => f.label.endsWith(' offset')));
-      const lines = recordLines(r,{includeOffsets:!hasOffsets}).slice(1).filter(line => line !== 'Status: unknown');
+      const lines = recordLines(r,{includeOffsets:!hasOffsets,context}).slice(1).filter(line => line !== 'Status: unknown');
       const text = (attachments.get(ref) || []).join('\n\n');
       if (r.resourceType === 'Observation') {
-        lines.unshift(value(r), referenceDetails(r), r.issued && `Issued: ${r.issued}`, r.effectiveInstant);
+        lines.unshift(value(r,context), referenceDetails(r), r.issued && `Issued: ${r.issued}`, r.effectiveInstant);
       } else if (r.resourceType === 'DocumentReference') {
         lines.push(r.date, ...(r.author || []).map(a => a.display), text);
       } else if (r.resourceType === 'DiagnosticReport') {
@@ -254,7 +304,7 @@ const ChartFormat = (() => {
       const descriptions = sourceRows.flatMap(row =>
         [row.title !== label && row.title, row.status && `Status: ${row.status}`, ...row.fields.map(f => `${f.label}: ${f.value}`)]);
       const detail = [...new Set([...descriptions,...lines].filter(Boolean))].join('\n');
-      return {r, ref, section, label, detail, shared};
+      return {r, ref, section, label, detail, shared, context};
     });
   }
   function viewEntries(index, name) {
@@ -326,6 +376,7 @@ const ChartFormat = (() => {
     return {label, detail:`${count} of ${page.total} rows${more}`};
   }
   return {concept, period, value, recordLines, resultStatus, reportText, citationTarget, relativeTime,
+    encounterScope, visitReference, presentationGroups, scopeNotice,
     patientDetails, admissionDetails, isClinicalFinding, sections, resourceRef, title, referenceDetails,
     observedTime, observationOrder, timeAssurance, chartIndex, viewEntries, documents, medicationGroups,
     searchChart, filterRows, patientMatches, citationLabel, viewActivity};
@@ -341,7 +392,7 @@ if (typeof document !== 'undefined' && window.location.protocol === 'file:') {
   panel.append(heading, description, link); document.body.replaceChildren(panel);
 } else if (typeof document !== "undefined") {
 const $ = (id) => document.getElementById(id);
-const state = {chart: null, index: [], status: null, tab: 'overview', active: null, cursor: 0, answer: '', timer: null, chartRequest: 0, loadedCase: null, switching: false, submitting: false};
+const state = {chart: null, index: [], byRef: new Map(), status: null, tab: 'overview', active: null, cursor: 0, answer: '', timer: null, chartRequest: 0, loadedCase: null, switching: false, submitting: false};
 const node = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e; };
 
 async function api(path, body) {
@@ -355,6 +406,7 @@ function error(message) { $('global-error').textContent = message; $('global-err
 function decoded(r) { return state.chart.decoded_attachments.filter(x => x.resource === resourceRef(r)).map(x => x.text).join('\n\n'); }
 function bodyOnly(text) { return text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : text; }
 const {concept, value, recordLines, resultStatus, reportText, citationTarget, relativeTime, patientDetails,
+  encounterScope, visitReference, presentationGroups, scopeNotice,
   admissionDetails, sections, resourceRef, title, referenceDetails, observedTime, observationOrder, timeAssurance, chartIndex, searchChart,
   patientMatches, citationLabel, viewActivity, viewEntries, documents, medicationGroups, filterRows} = ChartFormat;
 function noteText(r) {
@@ -377,7 +429,7 @@ function recordCard(r) {
   wrap.append(heading);
   // Storage types and placeholder FHIR statuses belong in the source record.
   // Keep all meaningful clinical statuses and recorded treatment details visible.
-  const lines = recordLines(r).filter(line => line !== r.resourceType && line !== 'Status: unknown');
+  const lines = recordLines(r,{context:state.byRef.get(resourceRef(r))?.context}).filter(line => line !== r.resourceType && line !== 'Status: unknown');
   if (r.resourceType === 'Encounter' && !r.period?.start && !r.period?.end) lines.push('Admission / visit dates not recorded.');
   if (r.resourceType === 'Patient') lines.push(r.gender || '', r.birthDate ? `Date of birth: ${r.birthDate}` : '');
   wrap.append(node('p', 'note-text', lines.filter(Boolean).join('\n')));
@@ -391,7 +443,7 @@ function rawButton(r) {
 function openResource(ref) {
   const r = state.chart?.resources.find(r => resourceRef(r) === ref);
   if (!r) { error('That citation does not match a resource displayed in this chart.'); return; }
-  const entry = state.index.find(item => item.ref === ref);
+  const entry = state.byRef.get(ref);
   const heading = entry.label;
   $('resource-title').textContent = heading;
   $('resource-title').dataset.ref = ref;
@@ -468,7 +520,7 @@ function sectionLink(tab, label) {
 }
 function recordLink(entry, text, category) {
   const button = node('button','record-link');
-  button.append(node('strong','',entry.label));
+  button.append(node('strong','',entry.r.doNotPerform === true ? 'Do not perform · '+entry.label : entry.label));
   if (category) button.append(node('span','record-category',category));
   if (text) button.append(node('span','record-excerpt',text));
   button.addEventListener('click', () => openResource(entry.ref));
@@ -483,6 +535,7 @@ function viewCard(entry, name) {
   const card = node('section','chart-section view-card'), heading = node('div','section-heading');
   heading.append(node('h4','',viewTitle(entry,name)), rawButton(entry.r));
   const fields = row.fields.map(f => [f.label, f.value]);
+  if (name === 'presentation') fields.unshift(['Visit',visitReference(entry.r) || 'No visit link recorded']);
   if (row.status) fields.unshift(['Record status',row.status]);
   card.append(heading,fieldList(fields));
   return card;
@@ -493,33 +546,30 @@ function renderOverview(container, docs) {
   const details = detailSection('Patient details', info.rows);
   details.append(sectionLink('patient','View patient details'));
   left.append(details);
-  const visits = state.index.filter(e => e.section === 'encounters');
-  if (visits.length === 1) {
-    const rows = admissionDetails(visits[0].r).filter(([,text]) => !/^(?:Admission type |Date )?not recorded$/i.test(text));
+  const scope = encounterScope(state.chart);
+  if (scope.visit) {
+    const rows = admissionDetails(scope.visit,state.byRef.get(resourceRef(scope.visit))?.context).filter(([,text]) => !/^(?:Admission type |Date )?not recorded$/i.test(text));
     if (rows.length) {
       const visit = detailSection($('encounter-tab-label').textContent === 'Admission' ? 'Admission' : 'Visit', rows);
       visit.append(sectionLink('encounters','View visit details'));
       left.append(visit);
     }
   }
-  const presenting = viewEntries(state.index,'presentation');
-  const selectedVisit = state.chart.snapshot_info?.encounter_reference;
-  const belongsToVisit = entry => selectedVisit &&
-    (entry.ref === selectedVisit || entry.r.encounter?.reference === selectedVisit);
-  const selected = presenting.filter(belongsToVisit);
-  const shown = selected.length ? selected : presenting.slice(0,3);
-  const remaining = presenting.filter(entry => !shown.includes(entry));
+  const {shown, remaining} = presentationGroups(state.index, scope);
   if (state.chart.views?.presentation) {
     const section = node('section','overview-group');
-    section.append(node('h3','group-title','Presentation'));
+    const heading = scope.target ? 'Presentation for selected visit' : scope.visits.length > 1 ? 'Presentation across visits' : 'Presentation';
+    section.append(node('h3','group-title',heading));
+    if (!shown.length) section.append(node('p','empty-inline',scope.target
+      ? 'No presentation record is linked to the selected visit.'
+      : 'No presenting complaint or triage record identified. Check the visit and original documentation.'));
     for (const entry of shown) section.append(viewCard(entry,'presentation'));
     if (remaining.length) {
       const more = node('details','more-presentations');
-      more.append(node('summary','',`Show remaining presentation records (${remaining.length})`));
+      more.append(node('summary','',scope.target ? `Other visits or unlinked records (${remaining.length})` : `Show remaining presentation records (${remaining.length})`));
       for (const entry of remaining) more.append(viewCard(entry,'presentation'));
       section.append(more);
     }
-    if (!presenting.length) section.append(node('p','empty-inline','No presenting complaint or triage record identified. Check the visit and original documentation.'));
     right.append(section);
   }
   const notes = node('section','overview-group');
@@ -532,10 +582,10 @@ function renderOverview(container, docs) {
   const findings = state.index.filter(e => e.section === 'findings' && !e.shared.presentation);
   if (findings.length) {
     const list = node('section','overview-group');
-    list.append(node('h3','group-title',presenting.length ? 'Other clinical findings' : 'Clinical findings'));
+    list.append(node('h3','group-title',shown.length || remaining.length ? 'Other clinical findings' : 'Clinical findings'));
     for (const entry of findings.slice(0,5)) {
       const status = entry.r.status !== 'unknown' && entry.r.status;
-      list.append(recordLink(entry, [status, value(entry.r)].filter(Boolean).join(' · ')));
+      list.append(recordLink(entry, [status, value(entry.r,entry.context)].filter(Boolean).join(' · ')));
     }
     list.append(sectionLink('findings','View all clinical findings'));
     right.append(list);
@@ -598,7 +648,9 @@ function reviewTable(container, entries, name) {
     link.addEventListener('click',() => openResource(entry.ref));
     title.append(link);
     if (row.status) title.append(node('p','result-status',row.status));
+    if (entry.r.doNotPerform === true) title.append(node('strong','result-status attention','Do not perform this order'));
     for (const {label,value} of row.fields) {
+      if (label === 'Do not perform' && entry.r.doNotPerform === true) continue;
       if (['Code','Series','Encounter'].includes(label)) {
         // The exact identifier remains inspectable without crowding each measurement.
         let more = title.querySelector('details');
@@ -610,7 +662,7 @@ function reviewTable(container, entries, name) {
         more.append(node('div','',label+' · '+value));
         continue;
       }
-      const target = /^(Effective|Issued|Authored|Order link|Timing|Observed|Available)| offset$/i.test(label) ? clock : details;
+      const target = /^(Effective|Issued|Authored|Order link|Timing|Observed|Available|Clock basis|Stored)| offset$/i.test(label) ? clock : details;
       const line = node('div','review-field');
       if (label === 'Order link' && sources.has(value)) {
         const order = node('button','lab-name','Open linked order');
@@ -714,6 +766,7 @@ function renderAllResults(container, records) {
   const order = node('select');
   order.id = 'result-sort';
   const timed = observationOrder(records);
+  const multipleVisits = encounterScope(state.chart).visits.length > 1;
   if (timed) order.add(new Option('Observation time, newest first', 'time'));
   order.add(new Option('Test name', 'name'));
   order.add(new Option('Chart order', 'source'));
@@ -743,8 +796,10 @@ function renderAllResults(container, records) {
       }
       const comments = (r.note || []).some(n => n.text && !n.text.startsWith('Source flag:'));
       if (comments) cell.append(node('p','result-status','Comment available'));
-      row.append(cell, node('td','',value(r)), node('td','reference',referenceDetails(r) || '—'),
-        node('td','',observedTime(r) || 'Not recorded'));
+      if (multipleVisits) cell.append(node('p','result-status',visitReference(r) || 'No visit link recorded'));
+      const context = state.byRef.get(resourceRef(r))?.context;
+      row.append(cell, node('td','',value(r,context)), node('td','reference',referenceDetails(r) || '—'),
+        node('td','',observedTime(r,context) || 'Not recorded'));
       body.append(row);
     }
   }
@@ -795,7 +850,11 @@ function renderChart() {
     container.append(patientSourceDetails(info));
   } else if (state.tab === 'encounters') {
     for (const r of records) {
-      const section = detailSection($('encounter-tab-label').textContent === 'Admission' ? 'Hospital admission' : 'Visit', admissionDetails(r));
+      const ref = resourceRef(r);
+      const selected = ref === state.chart.snapshot_info?.encounter_reference;
+      const rows = admissionDetails(r,state.byRef.get(ref)?.context);
+      if (records.length > 1) rows.unshift(['Visit reference',ref]);
+      const section = detailSection(selected ? 'Selected visit' : 'Visit', rows);
       const source = node('details', 'patient-source-details'); source.append(node('summary', '', 'Source details'), rawButton(r));
       section.append(source); container.append(section);
     }
@@ -803,10 +862,11 @@ function renderChart() {
     for (const r of records) {
       const wrap = node('section','chart-section'), heading = node('div','section-heading');
       heading.append(node('h3','',title(r)),rawButton(r)); wrap.append(heading);
+      const context = state.byRef.get(resourceRef(r))?.context;
       if (r.component?.length && !Object.keys(r).some(k => k.startsWith('value')) && !r.dataAbsentReason) {
         wrap.append(fieldList(r.component.map(c => [concept(c.code),[value(c),referenceDetails(c)].filter(Boolean).join(' · ')])));
-      } else wrap.append(node('p','note-text',value(r)));
-      const metadata = [r.status && r.status !== 'unknown' && r.status, observedTime(r)].filter(Boolean);
+      } else wrap.append(node('p','note-text',value(r,context)));
+      const metadata = [r.status && r.status !== 'unknown' && r.status, observedTime(r,context)].filter(Boolean);
       if (metadata.length) wrap.append(node('p','small muted',metadata.join(' · ')));
       container.append(wrap);
     }
@@ -839,6 +899,7 @@ function clearChart() {
   ++state.chartRequest;
   state.chart = null;
   state.index = [];
+  state.byRef.clear();
   state.medicationType = null;
   state.loadedCase = null;
   $('chart-query').value = '';
@@ -874,6 +935,7 @@ async function loadChart() {
     const chart = await api('/api/chart' + (selected ? `?case_id=${encodeURIComponent(selected)}` : ''));
     if (request !== state.chartRequest) return;
     state.index = chartIndex(chart);
+    state.byRef = new Map(state.index.map(entry => [entry.ref,entry]));
     state.chart = chart;
     state.loadedCase = selected;
     $('connection-state').textContent = 'Connected'; $('connection-state').classList.remove('offline');
@@ -883,18 +945,19 @@ async function loadChart() {
     $('patient-name').textContent = state.status?.cases?.find(c => c.id === selected)?.label || name?.text || [...(name?.given || []),name?.family].filter(Boolean).join(' ') || 'Case patient';
     $('patient-info').textContent = patientDetails(chart.resources, chart.decoded_attachments).banner || (patient?.birthDate ? `Born ${patient.birthDate}` : 'Demographics not recorded');
     const scope = state.chart.snapshot_info || {};
-    const encounters = state.chart.resources.filter(r => r.resourceType === 'Encounter');
-    const cutoff = encounters[0]?.extension?.find(e => e.url === 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/cutoff-hour')?.valueDecimal;
+    const {visits, target, visit, cutoff} = encounterScope(chart);
     const hasCutoff = Number.isFinite(cutoff);
     $('encounter-label').textContent = hasCutoff ? 'Admission' : 'Visit';
     $('encounter-tab-label').textContent = hasCutoff ? 'Admission' : 'Visits';
-    $('encounter-info').textContent = hasCutoff ? `Admission +${cutoff} hours` : encounters.length === 1 ? (encounters[0].period?.start?.slice(0,10) || 'Date not recorded') : encounters.length ? `${encounters.length} encounters` : 'Date not available';
-    $('encounter-detail').textContent = hasCutoff ? 'Chart through this time' : (encounters.length === 1 && encounters[0].period?.start ? 'Recorded visit start' : '');
+    $('encounter-info').textContent = hasCutoff ? `Admission +${cutoff} hours` : visit ? (visit.period?.start?.slice(0,10) || 'Date not recorded')
+      : target ? 'Selected visit unavailable' : visits.length ? `${visits.length} encounters` : 'Date not available';
+    $('encounter-detail').textContent = hasCutoff ? 'Chart through this time' : (visit?.period?.start ? 'Recorded visit start' : '');
     const allergies = state.chart.resources.filter(r => r.resourceType === 'AllergyIntolerance');
     $('allergy-info').textContent = allergies.length ? allergies.map(r => [concept(r.code) || 'Allergy record',concept(r.clinicalStatus),concept(r.verificationStatus)].filter(Boolean).join(' — ')).join(' · ') : 'No allergy records';
     $('allergy-detail').textContent = allergies.length ? 'See problems & allergies' : 'Allergy status unconfirmed';
-    $('snapshot-scope').hidden = !scope.temporal_policy;
-    $('snapshot-scope').textContent = [scope.temporal_policy, scope.task_policy].filter(Boolean).join(' ');
+    const notice = scopeNotice(scope);
+    $('snapshot-scope').hidden = !notice;
+    $('snapshot-scope').textContent = notice;
     renderChart(); error('');
     // Resolve citations only after the pinned chart has finished loading.
     if (state.status.active_run && !state.active) watchRun(state.status.active_run);

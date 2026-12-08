@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from . import review_access
 from .fhir_access import InfrastructureError, ToolInputError
 from .working_memory import WorkingMemory
-from .view_access import page_result, parameters
+from .view_access import VERSION as VIEW_VERSION, page_result, parameters
 from .events import outputs, ACTORS, VERSION, matched_actions
 from .evidence import digest, fingerprint, resources
 from .provenance import EvidenceLedger, contains_opening, record_ids
@@ -66,8 +66,17 @@ def check_decisions(events, serial):
                     'Terminal answer differs from policy')
 
 
+def require_projection_version(entry, current):
+    # The preset has its own version. Its output schema pins the actual page format.
+    recorded = entry['output_schema']['properties']['view']['properties']['version']['const']
+    require(recorded == current,
+            f'Chart projection version {recorded} differs from version {current}. '
+            'Replay this trace with the original checkout that produced it.')
+
+
 def check_review(event, opening):
     entry = opening['capabilities'][event['name']]
+    require_projection_version(entry, review_access.VERSION)
     require(not (entry['fixed'].keys() & event['arguments'].keys()), 'Overridden review preset')
     arguments = {**entry['fixed'], **event['arguments']}
     try:
@@ -85,6 +94,7 @@ def check_review(event, opening):
 
 def check_view(event, opening):
     entry = opening['capabilities'][event['name']]
+    require_projection_version(entry, VIEW_VERSION)
     require(not (entry['fixed'].keys() & event['arguments'].keys()), 'Overridden view preset')
     name, offset, limit = parameters({**entry['fixed'], **event['arguments']})
     index = opening['view_index'][name]
@@ -172,7 +182,7 @@ def _review(events):
                     memory = WorkingMemory()
                 serial = event['profile']['policy'] == 'serial'
                 if event['builtin_renderer']:
-                    renderer = ObservationRenderer(event['profile']['renderer'])
+                    renderer = ObservationRenderer(event['profile']['renderer'], version=event['renderer_version'])
                     require(event['renderer_version'] == renderer.version, 'Unsupported renderer version')
         elif kind == 'finished':
             end = event['result']

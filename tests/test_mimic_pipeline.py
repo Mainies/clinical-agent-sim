@@ -60,6 +60,24 @@ class PipelineTests(unittest.TestCase):
                    'micro_specimen_id spec_type_desc test_name org_name ab_name interpretation quantity comments',
                    [1, 11, start, None, 1, 2, 'Example', 'Example', 'HIDDEN', '', '', '', ''])
 
+    def test_missing_receipt_stops_import_before_network(self):
+        from clinical_sim import mimic_smoke
+
+        pipeline.build(self.args)
+        for chart in self.out.glob('case-*'):
+            (chart / 'validation').mkdir()
+            (chart / 'validation/outcome.json').write_text(
+                '{"resourceType":"OperationOutcome","issue":[{"severity":"information"}]}')
+        with patch.object(mimic_smoke, 'Client', side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, 'bound R4 validation'):
+                mimic_smoke.run(self.out, self.root / 'check', 'http://localhost/fhir', True)
+
+    def test_ambiguous_dictionary_cannot_multiply_events(self):
+        self.table('d_labitems', 'itemid label fluid', [7, 'A', 'Blood'], [7, 'B', 'Blood'])
+        with self.assertRaisesRegex(ValueError, 'Duplicate itemid'):
+            pipeline.build(self.args)
+        self.assertFalse(self.out.exists())
+
     def test_build_and_relocate(self):
         self.args.limit_patients = 1
         report = pipeline.build(self.args)
@@ -78,6 +96,12 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(items), 2)
         for item in items.values():
             chart = item['chart']
+            quality = root / chart / 'private/quality.json'
+            pins = {c['chart']: c['quality_sha256'] for c in meta['cases']}
+            self.assertEqual(pipeline.raw.checksum(quality), pins[chart])
+            streams = view_eval.read(quality)['streams']
+            self.assertEqual(streams['icu_vitals'], {'status': 'module_not_loaded'})
+            self.assertEqual(streams['labs']['considered'], sum(streams['labs']['buckets'].values()))
             check_projection(root / chart)
             view_eval.release_source(folder, manifest, chart)
         public = ''.join(p.read_text() for p in root.glob('case-*/bundle.json'))
@@ -117,3 +141,68 @@ class PipelineTests(unittest.TestCase):
             pipeline.build(self.args)
         self.args.subjects = None
         self.assertEqual(pipeline.build(self.args)['admissions'], 1)
+
+    def test_calendar_coordinates_and_imprecise_clocks(self):
+        start = '2100-01-01 00:00:00'
+        self.table('emar', 'subject_id hadm_id charttime storetime medication event_txt',
+                   [1, 11, start, '2100-01-01 01:00:00.123456', 'Visible', 'Not Given'],
+                   [1, 11, '2100-01-01', start, 'DATE_ONLY_EVENT', 'Given'],
+                   [1, 11, start, '2100-01-01', 'DATE_ONLY_STORE', 'Given'])
+        pipeline.build(self.args)
+        meta = view_eval.read(self.out / 'manifest.private.json')
+        self.assertEqual(meta['temporal_counts']['medication_events'],
+                         {'medication_events': 1, 'uncertain': 2})
+        entry = next(c for c in meta['cases'] if c['hadm_id'] == '11')
+        folder = self.out / entry['chart']
+        check_projection(folder)
+        bundle = view_eval.read(folder / 'bundle.json')
+        self.assertNotIn('DATE_ONLY', str(bundle))
+        resources = {e['resource']['resourceType']: e['resource'] for e in bundle['entry']}
+        instant = '2100-01-01T00:00:00+00:00'
+        self.assertEqual(resources['Encounter']['period'], {'start': instant})
+        self.assertEqual(resources['Observation']['effectiveDateTime'], instant)
+        self.assertNotIn('issued', resources['Observation'])
+        med = resources['MedicationAdministration']
+        self.assertEqual(med['effectiveDateTime'], instant)
+        self.assertNotIn('effectivePeriod', med)
+        self.assertEqual(med['status'], 'unknown')
+        ext = {x['url'].split('/')[-1]: x for x in med['extension']}
+        self.assertEqual(ext['stored-clock']['valueDateTime'], '2100-01-01T01:00:00.123456+00:00')
+        self.assertEqual(ext['clock-basis']['valueCode'], 'deidentified-wall-clock')
+
+    def test_unknown_admission_and_death_precision_do_not_select(self):
+        start = '2100-01-01 00:00:00'
+        cutoff = '2100-01-02 00:00:00'
+        self.table('admissions', 'subject_id hadm_id admission_type admittime dischtime deathtime',
+                   [1, 11, 'URGENT', '2100-01-01', cutoff, None],
+                   [1, 12, 'URGENT', start, cutoff, '2100-01-02'])
+        self.args.screen_only = True
+        summary = pipeline.build(self.args)
+        self.assertEqual(summary['screen'], {'invalid_interval': 1, 'uncertain_death_time': 1})
+        self.assertEqual(summary['admissions'], 0)
+
+    def test_ed_proxy_is_not_a_measured_time(self):
+        self.args.ed = self.root
+        arrival = '2099-12-31 22:00:00'
+        self.table('edstays', 'subject_id hadm_id stay_id intime outtime',
+                   [1, 11, 3, arrival, '2100-01-01 00:05:00'],
+                   [1, 11, 4, '2100-01-01', '2100-01-01 00:10:00'])
+        self.table('triage', 'subject_id stay_id chiefcomplaint acuity pain temperature '
+                   'heartrate resprate o2sat sbp dbp', [1, 3, 'Example', 2, 0, 38, 100, 20, 97, 120, 80])
+        self.table('vitalsign', 'subject_id stay_id charttime temperature heartrate resprate o2sat sbp dbp',
+                   [1, 3, arrival, 37, 95, 20, 98, 118, 78])
+        self.table('medrecon', 'subject_id stay_id charttime name',
+                   [1, 3, '2100-01-01', 'DATE_ONLY_HISTORY'], [1, 3, arrival, 'Example'])
+        pipeline.build(self.args)
+        meta = view_eval.read(self.out / 'manifest.private.json')
+        self.assertEqual(meta['temporal_counts']['home_medications_charttime_only']['uncertain'], 1)
+        entry = next(c for c in meta['cases'] if c['hadm_id'] == '11')
+        folder = self.out / entry['chart']
+        check_projection(folder)
+        bundle = view_eval.read(folder / 'bundle.json')
+        self.assertNotIn('DATE_ONLY_HISTORY', str(bundle))
+        obs = {e['resource']['code']['text']:e['resource'] for e in bundle['entry']
+               if e['resource']['resourceType']=='Observation'}
+        self.assertNotIn('effectiveDateTime', obs['ED triage data'])
+        self.assertEqual(obs['ED vital signs']['effectiveDateTime'], '2099-12-31T22:00:00+00:00')
+        self.assertFalse(any(c['code']['text']=='event_clock' for c in obs['ED vital signs']['component']))

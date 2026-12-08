@@ -1,6 +1,6 @@
 # Build MIMIC patients for the EHR
 
-Use this path for a new development cohort. The earlier demo stays reproducible. This path reads local tables directly and needs neither the old workbench nor ClinSeek. It makes no LLM calls, writes no synthetic notes and does not publish records during extraction.
+Use the [clinical data contract](CLINICAL_DATA_CONTRACT.md) for clock semantics, private quality checks and release identity. The earlier demo stays reproducible. This path reads local tables directly and needs neither the old workbench nor ClinSeek. It makes no LLM calls, writes no synthetic notes and does not publish records during extraction.
 
 From the full checkout, build a transfer ZIP with `python3 scripts/package_mimic.py outputs/mimic-source.zip`. The allowlist includes code, generic prompts, rules and tests. Install dependencies separately. No patient files, keys, model weights or server binaries are bundled.
 
@@ -14,7 +14,7 @@ python3 -m venv .venv
 PY=.venv/bin/python
 M=/path/to/mimic-iv
 ED=/path/to/mimic-iv-ed/ed
-R=outputs/mimic-local/id-v1
+R=outputs/mimic-local/id-v2
 
 # Count eligibility without reading event tables or writing a release.
 "$PY" -m clinical_sim.mimic_pipeline --hosp "$M/hosp" --release iv-3.1 \
@@ -54,7 +54,7 @@ ED context uses the latest directly linked stay starting by admission and ending
 | `cohort.json` | Viewer catalogue with opaque admission handles and pinned bundle hashes |
 | `case-*/bundle.json` and `manifest.json` | Admission-isolated R4 transaction and visible scope. Relative clocks use project extensions |
 | `manifest.private.json` | Patient linkage, first code, filters, source hashes, exclusions, event timing counts and coverage |
-| `case-*/private/` | Selected source packet and row-to-resource mapping for replay |
+| `case-*/private/` | Selected source packet, row mapping and quality.json for private reconciliation |
 | `evaluation/questions.json` | Stable questions about administration and, when ED is included, presentation |
 | `evaluation/private/references.json` | Chart-derived evidence anchors, fields and review checks |
 | `evaluation/manifest.json` | Development membership and question, reference and snapshot pins |
@@ -67,7 +67,7 @@ Use the project's pinned HAPI validator and server, with Java installed. If abse
 
 ```sh
 java -Xmx2g -cp .runtime/hapi/9.0.0/hapi-fhir-cli.jar scripts/ValidateR4.java --batch "$R"
-CLINICAL_FHIR_PORT=8240 CLINICAL_FHIR_INSTANCE=mimic-id-v1 bash scripts/run_fhir_server.sh
+CLINICAL_FHIR_PORT=8240 CLINICAL_FHIR_INSTANCE=mimic-id-v2 bash scripts/run_fhir_server.sh
 ```
 
 In another terminal, set PY and R as above. Use fresh report directories. For a different port change MIMIC_FHIR_BASE consistently. Omit `--import-bundles` to recheck an already populated matching instance.
@@ -81,10 +81,10 @@ export MIMIC_FHIR_BASE=http://127.0.0.1:8240/fhir
   --cohort "$R/cohort.json" --profile config/focused.json
 ```
 
-Open [the chart-only viewer](http://127.0.0.1:8241/). Use the catalogue entry point above. This viewer disables model and transcription requests for these releases. Standalone bundles, other clients and other launchers do not inherit this UI policy. Keep network isolation and access controls at the authorised site. Private SGLang inference is a separate future decision.
+Open [the chart-only viewer](http://127.0.0.1:8241/). Use the catalogue entry point above. This viewer disables model and transcription requests for these releases. The project loader also checks adjacent manifests for direct loads. Independent clients of the server can bypass application policy. Keep network isolation and access controls at the authorised site. Private SGLang inference is a separate future decision.
 
 ## Verification on the public demo
 
-The 2.2 demo rebuild selected 43 of 275 admissions from 26 people, matching prior patient multiplicities. All 43 bundles passed the local R4 validator without errors and round-tripped through a dedicated HAPI instance. Warnings include local coding systems, constraints and formatting. This is base R4 structural evidence only. All 86 scripted navigation checks passed. Of 43 charts, 34 have triage and 18 have medication events. The other questions test missing information. No model accuracy was measured. Full credentialled data, scale and independent clinical review remain unverified.
+The public 2.2 demo rebuild selected 43 of 275 admissions from 26 people, matching prior patient multiplicities. All 43 bundles passed the local R4 validator without errors and round-tripped through a dedicated HAPI instance. The v2 build reconciled 7,807 projected rows including admission demographics and passed 122 native date-search checks. HAPI reported 37,342 warnings. The largest groups concerned shifted calendar years, local code systems, missing resource narratives and missing observation performers. Preserve source gaps. Review decimal range and whitespace warnings before quantitative use. This is base R4 structural evidence only. All 86 scripted navigation checks passed. Of 43 charts, 34 have triage and 18 have medication events. The other questions test missing information. No model accuracy was measured. Full credentialled data, scale and independent clinical review remain unverified.
 
-Run `.venv/bin/python -m unittest discover -s tests -p test_mimic_pipeline.py` with DuckDB installed for synthetic boundary, selection, relocation and privacy regressions.
+Run `.venv/bin/python -m unittest discover -s tests` with DuckDB installed for synthetic boundary, selection, relocation and privacy regressions.

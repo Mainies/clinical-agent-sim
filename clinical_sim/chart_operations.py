@@ -7,16 +7,15 @@ Neither ordering nor membership depends on server metadata or retrieval order.
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from datetime import date, datetime, timezone
-import json
 import math
 
 from .clinical_views import (
     _EXT, _administration, _concept, _documentation, _finding, _quantity,
-    _reference, _row, _times,
+    _reference, _row, _times, record_qualifiers,
 )
 from .navigation import observation_categories
 
-VERSION = '1'
+VERSION = '2'
 OPERATION_NAMES = ('recent_documents', 'medication_review', 'lab_trends')
 
 
@@ -105,7 +104,7 @@ def _order(record, events):
     title = (_concept(record.get('medicationCodeableConcept', {}))
              or _reference(record.get('medicationReference', {})) or 'Medication order')
     pairs = [('Authored', record.get('authoredOn')), ('Intent', record.get('intent')),
-             ('Do not perform', record.get('doNotPerform')),
+             ('Do not perform', record_qualifiers(record).get('do_not_perform')),
              ('Encounter', _reference(record.get('encounter', {})))]
     for instruction in record.get('dosageInstruction', []):
         pairs.extend([('Instruction', instruction.get('text')), ('Route', _concept(instruction.get('route', {}))),
@@ -153,19 +152,6 @@ def _medications(records):
     return rows
 
 
-def _source_unit(record):
-    """MIMIC can preserve a qualified result as text with the unit only in source-row."""
-    for ext in record.get('extension', []):
-        if ext.get('url') != _EXT+'source-row':
-            continue
-        try:
-            source = json.loads(ext.get('valueString', ''))
-        except (TypeError, ValueError):
-            continue
-        if isinstance(source, dict) and isinstance(source.get('unit'), str):
-            yield source['unit']
-
-
 def _series(record):
     """Conservative display grouping only. No conversions, deltas or equivalence claims."""
     codes = sorted({c['system']+'|'+c['code'] for c in record.get('code', {}).get('coding', [])
@@ -204,8 +190,6 @@ def _labs(records):
                  ('Encounter', _reference(record.get('encounter', {}))), *_ranges(record)]
         if key[0] == 3:
             pairs.append(('Ordering', 'No sortable observation time'))
-        if 'valueString' in record:
-            pairs.extend(('Source unit', unit) for unit in _source_unit(record))
         for part in record.get('component', []):
             label = _concept(part.get('code', {})) or 'Component'
             pairs.extend(_finding(label, part))

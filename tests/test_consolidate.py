@@ -50,3 +50,60 @@ class ConsolidationTests(unittest.TestCase):
         write_json(self.bundles[0].parent/'validation/outcome.json',{'issue':[{'severity':'error'}]})
         with self.assertRaises(ValueError): consolidate(target,bundles=self.bundles)
         self.assertFalse(target.exists())
+
+    def test_mixed_release_preserves_scope_restrictions_and_order_independent_identity(self):
+        from clinical_sim.snapshot import load_snapshot
+        from clinical_sim.fhir_access import FhirAccess
+
+        source = self.bundles[1].with_name('manifest.json')
+        manifest = json.loads(source.read_bytes())
+        manifest.update(converter='mimic-local-v1', documentation_policy='Structured only',
+                        ed_unit_policy='No inference', clock_policy='Relative', coverage_policy='Partial',
+                        private_label='hidden')
+        write_json(source, manifest)
+        root = self.root / 'mixed'
+        result = consolidate(root, bundles=self.bundles)
+        reordered = consolidate(self.root / 'other', bundles=reversed(self.bundles))
+        self.assertEqual(result['release_id'], reordered['release_id'])
+        self.assertTrue(result['chart_only'])
+        release = json.loads((root / 'manifest.json').read_bytes())
+        self.assertEqual(release['legacy_unbound_count'], 2)
+        self.assertTrue(FhirAccess(root / 'chart-001/bundle.json').chart_only)
+        path = root / 'chart-002/bundle.json'
+        access, _ = load_snapshot(path, 'http://localhost/fhir')
+        self.assertTrue(access.chart_only)
+        for key in ('documentation_policy', 'ed_unit_policy', 'clock_policy', 'coverage_policy'):
+            self.assertEqual(access.snapshot_info[key], manifest[key])
+        self.assertNotIn('private_label', access.snapshot_info)
+        self.assertNotIn('chart_only', access.snapshot_info)
+        self.assertFalse((path.parent / 'private/reference.json').exists())
+        again = consolidate(self.root / 'again', cohorts=[root / 'cohort.json'])
+        self.assertEqual(again['release_id'], result['release_id'])
+        path.with_name('manifest.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'manifest hash'):
+            FhirAccess(path)
+
+    def test_receipt_is_bound_to_bundle_and_outcome_then_pinned_on_registration(self):
+        from clinical_sim.consolidate import sha
+        from clinical_sim.snapshot import load_snapshot
+
+        path = self.bundles[0]
+        outcome = path.parent / 'validation/outcome.json'
+        receipt = outcome.with_suffix('.receipt.json')
+        evidence = dict(version='base-r4/1', successful=True, validator_sha256='1' * 64,
+                        bundle_sha256=sha(self.bundles[1]), outcome_sha256=sha(outcome))
+        write_json(receipt, evidence)
+        target = self.root / 'bound'
+        with self.assertRaisesRegex(ValueError, 'Validation receipt'):
+            consolidate(target, bundles=[path])
+        write_json(receipt, dict(evidence, bundle_sha256=sha(path)))
+        consolidate(target, bundles=[path])
+        published = target / 'chart-001/bundle.json'
+        load_snapshot(published, 'http://localhost/fhir')
+        (published.parent / 'validation/outcome.receipt.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'validation changed'):
+            load_snapshot(published, 'http://localhost/fhir')
+        catalog = target / 'cohort.json'
+        catalog.write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'cohort hash'):
+            load_snapshot(published, 'http://localhost/fhir')

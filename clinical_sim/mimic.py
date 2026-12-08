@@ -1,7 +1,7 @@
 """Lossless clinical-row projection of frozen MIMIC demo packets to base FHIR R4.
 
 Only visible.json is converted. Retrospective references are never opened here.
-Times remain explicit hours since admission; absolute instants are not invented.
+Legacy packets remain relative-only. New packets also preserve supplied study clocks.
 """
 import argparse
 from collections import Counter
@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 import uuid
 
+from . import clinical_time as clocks
 from .convert import write_json
 
 # Versioned identities keep historical runs and previous imports intact.
@@ -41,23 +42,76 @@ def extensions(pointer,row,assurance):
     return result
 
 
+def clock_basis():
+    return {'url': EXT + 'clock-basis', 'valueCode': clocks.CLOCK_BASIS}
+
+
+def calendar_fields(resource, row, admission):
+    """Project validated wall clocks only where the FHIR field has the same meaning."""
+    event_key = next(k for k in ('observed_hour', 'administration_hour', 'arrival_hour', 'chart_hour')
+                     if k in row)
+    event = row['event_clock']
+    clocks.check_offset(admission, event, row[event_key])
+    resource['extension'].append(clock_basis())
+    if event_key in ('observed_hour', 'administration_hour'):
+        storage_key = 'available_hour' if event_key == 'observed_hour' else 'documentation_hour'
+        stored = row['stored_clock']
+        clocks.check_offset(admission, stored, row[storage_key])
+        assurance = next(e for e in resource['extension'] if e['url'] == EXT + 'time-assurance')
+        assurance['valueString'] = (
+            'Source event and storage clocks meet the cutoff. Storage approximates availability. '
+            'Later edits may be present.'
+        )
+        resource['extension'].append({'url': EXT + 'stored-clock', 'valueDateTime': clocks.coordinate(stored)})
+    # ED arrival is a proxy for triage and the history chart time does not
+    # establish when a home medication was taken or first asserted.
+    if event_key == 'arrival_hour' or resource['resourceType'] == 'MedicationStatement':
+        return
+    resource.pop('effectivePeriod', None)
+    resource['effectiveDateTime'] = clocks.coordinate(event)
+
+
 def convert(visible,case_id):
     strict=visible['strict_24h_evidence'];supp=visible['supplementary_context']
     if strict['cutoff_hours_after_hospital_admission']!=24: raise ValueError('Expected 24h packet')
     patient='Patient/'+identity(case_id,'patient');encounter='Encounter/'+identity(case_id,'encounter')
+    calendar = strict['case'].get('admission_clock')
+    admission = clocks.parse(calendar) if calendar is not None else None
+    duplicates = Counter()
     resources=[];ledger=[]
+
+    def event_identity(resource, legacy_key, pointer):
+        _, domain, section, index = pointer.split('/')
+        row = visible[domain][section][int(index)]
+        if admission is None:
+            if 'event_clock' in row or 'stored_clock' in row:
+                raise ValueError('Calendar events require an admission clock')
+            return legacy_key
+        calendar_fields(resource, row, admission)
+        # Identical source projections preserve multiplicity without implying order.
+        digest = hashlib.sha256(text_json(row).encode()).hexdigest()
+        token = f'{section}:{digest}'
+        key = f'{token}:{duplicates[token]}'
+        duplicates[token] += 1
+        return key
+
     def add(resource,key,pointer=None):
+        if pointer and resource['resourceType'] != 'Patient':
+            key = event_identity(resource, key, pointer)
         resource['id']=identity(case_id,key);resources.append(resource)
         if pointer: ledger.append({'resource':resource['resourceType']+'/'+resource['id'],'pointer':pointer})
         return resource
     add({'resourceType':'Patient','gender':{'M':'male','F':'female'}.get(strict['case'].get('gender'),'unknown'),
          'extension':extensions('/strict_24h_evidence/case',strict['case'],'Admission demographics')},
         'patient','/strict_24h_evidence/case')
-    add({'resourceType':'Encounter','status':'unknown',
+    visit=add({'resourceType':'Encounter','status':'unknown',
          'class':{'system':CODE+'encounter-class','code':'hospital-admission','display':'Hospital admission'},
          'type':[{'text':strict['case'].get('admission_type') or 'Admission type not recorded'}],
          'subject':{'reference':patient},
          'extension':[{'url':EXT+'cutoff-hour','valueDecimal':24}]},'encounter')
+    if admission is not None:
+        visit['period'] = {'start': clocks.coordinate(calendar)}
+        visit['extension'].append(clock_basis())
     def observation(row,pointer,key,category='laboratory',assurance='Observed and documented by admission +24h'):
         label=row.get('label') or row.get('itemid') or 'Unlabelled result'
         r={'resourceType':'Observation','status':'unknown','category':[{'coding':[{
@@ -92,7 +146,8 @@ def convert(visible,case_id):
         values=[f'{k}: {row[k]}' for k in ('org_name','ab_name','interpretation','quantity','comments') if row.get(k)]
         projected={**row,'label':f"{row.get('test_name') or 'Microbiology'} — {row.get('spec_type_desc') or 'Specimen not recorded'}",'value':'\n'.join(values) or None}
         r=observation(projected,f'/strict_24h_evidence/microbiology_results/{i}',f'micro-{i}')
-        r['extension']=extensions(f'/strict_24h_evidence/microbiology_results/{i}',row,'Observed and documented by admission +24h')
+        original = next(e for e in r['extension'] if e['url'] == EXT+'source-row')
+        original['valueString'] = text_json(row)
     for i,row in enumerate(strict['medication_events']):
         if not 0<=row['administration_hour']<=row['documentation_hour']<=24: raise ValueError('Medication cutoff violation')
         pointer=f'/strict_24h_evidence/medication_events/{i}'
@@ -117,7 +172,7 @@ def convert(visible,case_id):
                 continue
             components=[]
             for field,value in row.items():
-                if field in ('arrival_hour','chart_hour'): continue
+                if field in ('arrival_hour','chart_hour','event_clock'): continue
                 component={'code':{'coding':[{'system':CODE+'mimic-ed-field','code':field}],'text':field}}
                 if value is None:
                     component['dataAbsentReason']={'coding':[{'system':'http://terminology.hl7.org/CodeSystem/data-absent-reason','code':'unknown'}]}

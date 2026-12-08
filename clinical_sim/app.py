@@ -1,12 +1,12 @@
 """Local chart viewer and one-question runner. Start with python3 -m clinical_sim.app."""
 import argparse
 import copy
-from .snapshot import load_snapshot
+from .snapshot import is_chart_only, load_snapshot, restricted
 from .task_skills import task_profiles, task_receipt
 from .followup import evidence_packet
 from .navigation import section_for
 from .chart_operations import build_operations
-from .clinical_views import VERSION as VIEW_VERSION, build_views
+from .clinical_views import VERSION as VIEW_VERSION, build_views, record_context
 from .rendering import resource_text
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +41,26 @@ class Workspace:
         self.fhir_base = fhir_base
         self.run_root = Path(runs) if runs else ROOT / "runs/workspace"
         catalog = json.loads(Path(cohort).read_text()) if cohort else {}
-        self.chart_only = catalog.get('version') == 'mimic-local-v1' or catalog.get('chart_only', False)
+        # Keep one policy for the entire workspace, including mixed catalogues.
+        # Check before loading any model credentials or constructing the picker.
+        self.catalog = {}
+        self.selected_case = None
+        self.chart_only = restricted(catalog)
+        if cohort:
+            root = Path(cohort).resolve().parent
+            for entry in catalog['cases']:
+                path = (root / entry['bundle']).resolve()
+                if root not in path.parents or entry['id'] in self.catalog:
+                    raise ValueError('Invalid cohort path or duplicate case')
+                self.catalog[entry['id']] = dict(id=entry['id'], label=entry['label'], path=path, entry=entry)
+                if is_chart_only(path, entry=entry):
+                    self.chart_only = True
+            if not self.catalog:
+                raise ValueError('Empty cohort')
+            self.selected_case = next(iter(self.catalog))
+            bundle = self.catalog[self.selected_case]['path']
+        else:
+            self.chart_only = is_chart_only(bundle)
         if self.chart_only and model_picker:
             raise ValueError('This cohort is for chart review only')
         self.config = (ModelConfig(base_url='', model='disabled') if self.chart_only
@@ -57,23 +76,14 @@ class Workspace:
         self.lock = threading.RLock()
         self.runs = {}
         self.active = None
-        self.catalog = {}
-        self.selected_case = None
-        if cohort:
-            root=Path(cohort).resolve().parent
-            for case in catalog['cases']:
-                path=(root/case['bundle']).resolve()
-                if root not in path.parents or case['id'] in self.catalog:
-                    raise ValueError('Invalid cohort path or duplicate case')
-                self.catalog[case['id']]={'id':case['id'],'label':case['label'],'path':path,'sha256':case['bundle_sha256']}
-            if not self.catalog: raise ValueError('Empty cohort')
-            self.selected_case=next(iter(self.catalog))
-            bundle=self.catalog[self.selected_case]['path']
         self._load_bundle(bundle)
 
     def _load_bundle(self,bundle):
-        expected = self.catalog[self.selected_case]['sha256'] if self.selected_case else None
-        access, self.bundle_sha256 = load_snapshot(bundle, self.fhir_base, expected)
+        entry = self.catalog[self.selected_case]['entry'] if self.selected_case else None
+        access, digest = load_snapshot(bundle, self.fhir_base, entry=entry)
+        if access.chart_only and not self.chart_only:
+            raise ValueError('Chart restrictions changed. Reopen this workspace.')
+        self.bundle_sha256 = digest
         self.bundle = access.public_bundle
         self.snapshot_info = access.snapshot_info
         self.patient = access.patient_ref
@@ -82,7 +92,7 @@ class Workspace:
         with self.lock:
             if expected_case is not None and expected_case!=self.selected_case:
                 raise ValueError('Selected case changed. Refresh the chart before continuing.')
-            return FhirAccess(self.bundle, self.fhir_base, snapshot_info=self.snapshot_info)
+            return FhirAccess(self.bundle, self.fhir_base, snapshot_info=self.snapshot_info, chart_only=self.chart_only)
 
     def select_case(self,case_id):
         with self.lock:
@@ -130,6 +140,8 @@ class Workspace:
             return self.config.public()
 
     def configure(self, key):
+        if self.chart_only:
+            raise ValueError("This workspace is for chart review only")
         if not isinstance(key, str) or not key.strip() or len(key) > 1024:
             raise ValueError("Enter your OpenAI API key")
         with self.lock:
@@ -311,6 +323,7 @@ def make_handler(workspace):
                     chart['sections'] = {f"{r['resourceType']}/{r['id']}": section_for(r)
                                          for r in chart['resources']}
                     chart['views'] = build_views(chart['resources'])
+                    chart['record_context'] = record_context(chart['resources'])
                     chart['view_version'] = VIEW_VERSION
                     chart['operations'] = build_operations(chart['resources'])
                     return self.send(200, chart)
@@ -434,7 +447,7 @@ def main():
     profile = Profile.load(args.profile) if args.profile else Profile.load(ROOT / 'config/compact.json')
     workspace = Workspace(args.bundle, args.fhir_base, args.runs, cohort=args.cohort,
                           engine=graph_runner.ConsultationEngine(profile), model_picker=args.model_picker, task_skills=args.task_skills)
-    if args.env_file:
+    if args.env_file and not workspace.chart_only:
         for line in args.env_file.read_text().splitlines():
             if line.strip().startswith('OPENAI_API_KEY='):
                 workspace.configure(line.strip().split('=',1)[1].strip().strip('\"\''))

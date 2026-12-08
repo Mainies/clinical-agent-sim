@@ -1,10 +1,12 @@
 """Import and round-trip a frozen MIMIC cohort on a dedicated loopback server."""
 import argparse
 from collections import Counter
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 from .mimic import EXT, sha, convert
 from .convert import write_json
+from .snapshot import read_publication, validation_binding
 from .api_smoke import Client
 from .fhir_access import FhirAccess, ToolInputError
 
@@ -42,6 +44,54 @@ def read_pinned(path, item):
     return json.loads(path.read_text())
 
 
+def check_calendar_search(access):
+    """Check native R4 event filters against the published snapshot, across pages.
+
+    Legacy relative-only charts have no calendar search contract. The first
+    probe excludes any pre-admission ED results and proxy-only triage records.
+    The second must return no results, detecting silently ignored filters.
+    """
+    visits = [r for r in access.expected.values() if r['resourceType'] == 'Encounter'
+              and any(e['url'] == EXT+'clock-basis' for e in r.get('extension', []))]
+    if not visits:
+        return 0
+    visit, = visits
+    start = datetime.fromisoformat(visit['period']['start'])
+    checks = 0
+    for kind, param in [('Observation', 'date'), ('MedicationAdministration', 'effective-time')]:
+        records = [r for r in access.expected.values() if r['resourceType'] == kind]
+        if not records:
+            continue
+        for threshold in (start, start + timedelta(days=2)):
+            expected = {r['id'] for r in records if r.get('effectiveDateTime')
+                        and datetime.fromisoformat(r['effectiveDateTime']) >= threshold}
+            params = {'patient': access.patient_ref, param: 'ge'+threshold.isoformat(), '_count': '10'}
+            page = access.execute('fhir_search', {'resource_type': kind, 'params': params})
+            seen = set()
+            followed = set()
+            while True:
+                if page['http_status'] != 200:
+                    raise ValueError(f'FHIR {kind}.{param} search failed')
+                for item in page['fhir'].get('entry', []):
+                    resource = item['resource']
+                    if resource['resourceType'] == 'OperationOutcome':
+                        continue
+                    if resource['id'] in seen:
+                        raise ValueError('Duplicate calendar search result across pages')
+                    seen.add(resource['id'])
+                link = next((x['url'] for x in page['fhir'].get('link', []) if x['relation']=='next'), None)
+                if not link:
+                    break
+                if link in followed or len(followed) > len(records):
+                    raise ValueError('Unexpected calendar search pagination')
+                followed.add(link)
+                page = access.execute('fhir_next_page', {'url': link})
+            if seen != expected:
+                raise ValueError(f'FHIR {kind}.{param} search differs from the snapshot')
+            checks += 1
+    return checks
+
+
 def run(root,output,base,import_bundles=False):
     root,output=Path(root),Path(output)
     if output.exists(): raise ValueError('Use a fresh output directory')
@@ -51,11 +101,9 @@ def run(root,output,base,import_bundles=False):
     for item in catalog:
         path=(root/item['bundle']).resolve()
         if root.resolve() not in path.parents: raise ValueError('Outside cohort')
-        if sha(path)!=item['bundle_sha256']: raise ValueError('Bundle changed')
-        manifest=json.loads(path.with_name('manifest.json').read_text())
-        if manifest['bundle_sha256']!=sha(path): raise ValueError('Manifest changed')
-        issues=json.loads((path.parent/'validation/outcome.json').read_text()).get('issue',[])
-        if any(i['severity'] in ('error','fatal') for i in issues): raise ValueError('R4 validation failed')
+        _, digest, manifest, _ = read_publication(path, entry=item)
+        validation_binding(path, digest)
+        issues=json.loads((path.parent/'validation/outcome.json').read_text())['issue']
         severities.update(i['severity'] for i in issues)
         rows+=check_projection(path.parent)
         prepared.append((item,path,manifest))
@@ -74,6 +122,7 @@ def run(root,output,base,import_bundles=False):
     for index,(item,path,manifest) in enumerate(prepared):
         bundle=read_pinned(path,item)
         access=FhirAccess(bundle,base,snapshot_info=manifest)
+        calendar_checks = check_calendar_search(access)
         chart=access.chart() # checks every returned source field and complete resource identity set
         if len(chart['resources'])!=len(bundle['entry']): raise ValueError('Incomplete chart')
         foreign=(prepared[(index+1)%len(prepared)][2]['patient_reference'] if len(prepared)>1
@@ -86,7 +135,7 @@ def run(root,output,base,import_bundles=False):
         counts.update(r['resourceType'] for r in chart['resources'])
         (output/item['id']).mkdir(mode=0o700)
         write_json(output/item['id']/'read-audit.private.json',access.audit)
-        results.append({'case_id':item['id'],'bundle_sha256':manifest['bundle_sha256'],'resources':len(chart['resources']),'http_requests':len(access.audit),'scope_rejections':2})
+        results.append({'case_id':item['id'],'bundle_sha256':manifest['bundle_sha256'],'resources':len(chart['resources']),'http_requests':len(access.audit),'scope_rejections':2,'calendar_search_checks':calendar_checks})
         print(item['id']+' round-trip passed',flush=True)
     report={'status':'passed','cases':results,'case_count':len(results),'resource_counts':dict(counts),
             'source_rows_exact':rows,'validation_severities':dict(severities),'external_model_calls':0,'clinical_score':None}

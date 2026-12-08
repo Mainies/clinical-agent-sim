@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 
 from .api_smoke import field_matches
+from .snapshot import PUBLIC_FIELDS, read_publication, restricted
 
 
 # Frozen supported interface, not an inventory of which resources a case has.
@@ -106,9 +107,12 @@ def safe_outcome(body):
 
 
 class FhirAccess:
-    def __init__(self, bundle, base="http://127.0.0.1:8088/fhir", transport=get_json, snapshot_info=None):
+    def __init__(self, bundle, base="http://127.0.0.1:8088/fhir", transport=get_json, snapshot_info=None, *, chart_only=False):
+        self.chart_only = chart_only or restricted(snapshot_info or {})
         if isinstance(bundle, (str, Path)):
-            bundle = json.loads(Path(bundle).read_text())
+            bundle, _, manifest, inherited = read_publication(bundle)
+            self.chart_only |= inherited
+            snapshot_info = {**(snapshot_info or {}), **manifest}
         self.public_bundle = copy.deepcopy(bundle)
         self.expected = {}
         for entry in bundle['entry']:
@@ -131,7 +135,7 @@ class FhirAccess:
                 if field in resource and resource[field].get('reference') not in patient_aliases:
                     raise ValueError('Snapshot contains an unresolved or foreign patient reference')
         self.snapshot_info = {k:v for k,v in (snapshot_info or {}).items()
-                              if k in {'temporal_policy','task_policy','encounter_reference','encounter_period'}}
+                              if k in PUBLIC_FIELDS}
         parts = urllib.parse.urlsplit(base)
         if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost") or parts.username:
             raise ValueError("FHIR pilot must use a loopback server")

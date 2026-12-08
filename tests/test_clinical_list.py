@@ -3,7 +3,8 @@ import copy
 import json
 import unittest
 
-from clinical_sim.mimic import EXT, extensions
+from clinical_sim import clinical_time
+from clinical_sim.mimic import EXT, calendar_fields, extensions
 from clinical_sim.rendering import ObservationRenderer
 
 
@@ -52,6 +53,36 @@ class ClinicalListTests(unittest.TestCase):
                        'documentation unavailable'):
             self.assertIn(marker, text)
         self.assertNotIn('available-hour', text)
+
+    def test_source_qualifiers_are_explicit_and_original_replay_remains_available(self):
+        lab = dict(resourceType='Observation', id='q', valueString='<5',
+                   extension=extensions('/lab', {'chart_hour': 0, 'unit': 'mg/L'}, 'Recorded'))
+        order = dict(resourceType='MedicationRequest', id='hold', doNotPerform=True)
+        result = page(lab, order)
+        for renderer in (self.compact, self.view):
+            text = renderer.render('fhir_search', result)
+            self.assertIn('Source unit "mg/L"', text)
+            self.assertIn('Do not perform this order', text)
+            old = ObservationRenderer(renderer.mode, version='1').render('fhir_search', result)
+            self.assertNotIn('Source unit ', old)
+            self.assertNotIn('Do not perform this order', old)
+            self.assertIn('doNotPerform true', old)
+
+    def test_calendar_packet_uses_compact_list_and_keeps_legacy_fallback(self):
+        row = dict(event_clock='2100-01-01 10:00:00.000001', stored_clock='2100-01-01 11:00:00.000001',
+                   observed_hour=0, available_hour=1, unit='mg/L')
+        lab = dict(resourceType='Observation', id='q', valueString='<5',
+                   extension=extensions('/lab', row, 'Recorded'))
+        calendar_fields(lab, row, clinical_time.parse(row['event_clock']))
+        result = page(lab)
+        text = self.view.render('fhir_search', result)
+        for marker in ('Clinical list.', 'Source unit "mg/L"', 'Offset is synthetic.',
+                       'effectiveDateTime "2100-01-01T10:00:00.000001+00:00"',
+                       'Stored (documentation proxy) "2100-01-01T11:00:00.000001+00:00"'):
+            self.assertIn(marker, text)
+        legacy = ObservationRenderer('clinical_list', version='1').render('fhir_search', result)
+        self.assertNotIn('Clinical list.', legacy)
+        self.assertIn(EXT + 'stored-clock', legacy)
 
     def test_unknown_and_ambiguous_extensions_fall_back_without_loss(self):
         for extra in ({'url': 'https://other.invalid/observed-hour', 'valueDecimal': 9},

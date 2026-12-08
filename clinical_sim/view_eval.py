@@ -13,6 +13,7 @@ from .evidence import digest, source_time
 from .fhir_access import decoded_attachments
 from .graph_runner import ConsultationEngine
 from .harness import Profile
+from .navigation_script import NavigationScript
 from .provenance import contains_opening
 from .snapshot import load_snapshot
 from .trace_review import review_directory
@@ -139,7 +140,7 @@ def save_release(output, suite, questions, references, snapshots, **metadata):
     write(output / 'questions.json', questions)
     write(output / 'private/references.json', references)
     write(output / 'manifest.json', dict(version=EXPANDED if suite == 'expanded' else VERSION,
-                                       split='development', suite=suite, snapshots=snapshots, **metadata,
+                                       split='development', suite=suite, scope_version=2, snapshots=snapshots, **metadata,
                                        questions_sha256=sha(output / 'questions.json'),
                                        references_sha256=sha(output / 'private/references.json')))
     return len(questions)
@@ -176,6 +177,15 @@ def release_source(folder, manifest, chart):
             raise ValueError('Unknown expanded chart')
     else:
         result = source(manifest['suite'], chart, pin)
+    version = manifest.get('scope_version', 1)
+    if version == 1:
+        # Historical releases exposed only these fields. Derive the same scope
+        # from today's verified publication, preserving host restrictions.
+        access, _ = result
+        legacy = ('temporal_policy', 'task_policy', 'encounter_reference', 'encounter_period')
+        access.snapshot_info = {k: v for k, v in access.snapshot_info.items() if k in legacy}
+    elif version != 2:
+        raise ValueError('Unsupported evaluation scope version')
     if snapshot_pin(*result) != expected:
         raise ValueError('Changed snapshot or public scope')
     return result
@@ -296,36 +306,6 @@ def review_item(folder, identity, run):
         report['manual_review'] = dict(reference=reference, checks={check: None for check in reference['checks']},
                                        reviewer=None, notes=None, trace_sha256=sha(run / 'trace.jsonl'))
     return report
-
-
-class NavigationScript:
-    """Read each visible page and open directory entries. No reference access or clinical inference."""
-    def __init__(self, task):
-        self.task = task
-        self.offset = 0
-        self.documents = []
-        self.call = 0
-
-    def complete(self, payload, timeout):
-        if self.call and self.offset is not None:
-            lines = payload['messages'][-1]['content'].splitlines()
-            header = json.loads(next(line for line in lines if line.startswith('{')))
-            if header['name'] != self.task or header['offset'] != self.offset:
-                raise ValueError('Unexpected page')
-            self.offset = header['next_offset']
-            if self.task == 'documentation':
-                self.documents.extend(match[1] for line in lines
-                                      if (match := re.match(r'^\[((?:DiagnosticReport|DocumentReference)/[\w.-]+)\]', line)))
-        if self.offset is not None:
-            name, args = 'clinical_view', dict(view=self.task, offset=self.offset)
-        elif self.documents:
-            kind, identity = self.documents.pop(0).split('/')
-            name, args = 'fhir_read', dict(resource_type=kind, id=identity)
-        else:
-            return {'choices': [{'message': {'role': 'assistant', 'content': 'Scripted navigation only.'}}]}
-        self.call += 1
-        call = dict(id=f'call-{self.call}', type='function', function=dict(name=name, arguments=json.dumps(args)))
-        return {'choices': [{'message': dict(role='assistant', content=None, tool_calls=[call])}]}
 
 
 def exercise(folder, destination):

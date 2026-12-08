@@ -5,7 +5,7 @@ fetch an attachment, infer a dose, or interpret record order as a clinical timel
 """
 import json
 
-VERSION = '1'
+VERSION = '2'
 VIEW_NAMES = ('presentation', 'documentation', 'medication_administration')
 _LOCAL = 'https://clinical-agent-sim.invalid/fhir/'
 _EXT = _LOCAL + 'StructureDefinition/'
@@ -25,6 +25,48 @@ def _concept(value):
 
 def _reference(value):
     return value.get('display') or value.get('reference')
+
+
+def record_qualifiers(record):
+    """Display modifiers from one visible resource. Never infer units from other results."""
+    result = {}
+    if isinstance(record.get('doNotPerform'), bool):
+        result['do_not_perform'] = record['doNotPerform']
+    units = []
+    for ext in record.get('extension', []):
+        url = ext.get('url')
+        if url == _EXT + 'stored-clock' and ext.get('valueDateTime'):
+            result['stored_clock'] = ext['valueDateTime']
+        if url == _EXT + 'clock-basis' and ext.get('valueCode') == 'deidentified-wall-clock':
+            result['clock_basis'] = ext['valueCode']
+        if 'valueString' not in record:
+            continue
+        if url == _EXT + 'source-unit':
+            unit = ext.get('valueString')
+        elif url == _EXT + 'source-row':
+            try:
+                source = json.loads(ext.get('valueString', ''))
+            except (TypeError, ValueError):
+                continue
+            unit = source.get('unit') if isinstance(source, dict) else None
+        else:
+            continue
+        if isinstance(unit, str) and unit.strip() and unit not in units:
+            units.append(unit)
+    if units:
+        result['units'] = units
+    return result
+
+
+def record_context(records):
+    """Bind display metadata to the same visible source and version as the chart."""
+    result = {}
+    for record in records:
+        if qualifiers := record_qualifiers(record):
+            if version := record.get('meta', {}).get('versionId'):
+                qualifiers['version'] = version
+            result[record['resourceType'] + '/' + record['id']] = qualifiers
+    return result
 
 
 def _quantity(value):
@@ -55,6 +97,10 @@ def _times(record):
     period = record.get('effectivePeriod', {})
     yield from _period('Effective', period)
     yield 'Issued', record.get('issued')
+    qualifiers = record_qualifiers(record)
+    if 'clock_basis' in qualifiers:
+        yield 'Clock basis', 'Deidentified wall clock. Offset is synthetic.'
+    yield 'Stored (documentation proxy)', qualifiers.get('stored_clock')
     administration = record['resourceType'] == 'MedicationAdministration'
     labels = {
         _EXT + 'observed-hour': 'Event offset' if administration else 'Observation offset',
@@ -83,6 +129,8 @@ def _finding(label, item):
                 yield label, 'See source for ' + key
             else:
                 yield label, value
+    for unit in record_qualifiers(item).get('units', []):
+        yield 'Source unit' if label == 'Result' else label + ' source unit', unit
     if 'dataAbsentReason' in item:
         yield label + ' (absent)', _concept(item['dataAbsentReason']) or 'Reason unspecified'
     for interpretation in item.get('interpretation', []):

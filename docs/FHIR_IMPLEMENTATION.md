@@ -1,6 +1,6 @@
 # The shared chart contract
 
-See the [MIMIC temporal audit](MIMIC_TEMPORAL_AUDIT.md) and the
+See the [current clinical data contract](CLINICAL_DATA_CONTRACT.md), the [MIMIC temporal audit](MIMIC_TEMPORAL_AUDIT.md) and the
 [consultation event contract](HARNESS_EVENTS.md) for the current evidence and execution boundaries.
 
 

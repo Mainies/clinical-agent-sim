@@ -3,12 +3,16 @@ import base64
 import copy
 import json
 
+from .clinical_views import record_qualifiers
 from .provenance import record_ids
 
 _LOCAL = 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/'
-_TIMED_FIELDS = {
+_LEGACY_TIMED_FIELDS = {
     'source-pointer': 'valueString', 'source-row': 'valueString', 'time-assurance': 'valueString',
     'observed-hour': 'valueDecimal', 'available-hour': 'valueDecimal',
+}
+_TIMED_FIELDS = {
+    **_LEGACY_TIMED_FIELDS, 'clock-basis': 'valueCode', 'stored-clock': 'valueDateTime',
 }
 
 
@@ -54,12 +58,27 @@ def compact_resource(original):
     return {**{k: resource[k] for k in first if k in resource}, **resource}
 
 
-def resource_text(original):
+def qualifier_lines(record):
+    """Make consequential modifiers legible while retaining the exact FHIR source."""
+    qualifiers = record_qualifiers(record)
+    if qualifiers.get('do_not_perform'):
+        yield 'Do not perform this order'
+    for unit in qualifiers.get('units', []):
+        yield 'Source unit ' + dense(unit)
+    if 'clock_basis' in qualifiers:
+        yield 'Deidentified wall clock. Offset is synthetic.'
+    if 'stored_clock' in qualifiers:
+        yield 'Stored (documentation proxy) ' + dense(qualifiers['stored_clock'])
+
+
+def resource_text(original, *, qualifiers=True):
     """A citation followed by labelled fields, retaining uncommon FHIR shapes."""
     record = compact_resource(original)
     if 'id' not in record:
         return dense(record)  # A search warning may be an anonymous OperationOutcome.
     lines = ["[" + record.pop('resourceType') + "/" + record.pop('id') + "]"]
+    if qualifiers:
+        lines.extend(qualifier_lines(original))
     for key, value in record.items():
         if key == 'valueQuantity' and set(value) <= {'value', 'unit', 'comparator'} and 'value' in value:
             number = str(value.get('comparator', '')) + dense(value['value'])
@@ -71,7 +90,7 @@ def resource_text(original):
     return '\n'.join(lines)
 
 
-def clinical_row(resource):
+def clinical_row(resource, *, qualifiers=True):
     """Shorten known local timing extensions. Preserve all clinical fields and the source row.
 
     Return None for unfamiliar shapes so callers can display the ordinary compact record.
@@ -81,10 +100,11 @@ def clinical_row(resource):
             or not resource.get('id') or 'modifierExtension' in resource):
         return None
     fields = {}
+    supported = _TIMED_FIELDS if qualifiers else _LEGACY_TIMED_FIELDS
     for ext in resource.get('extension', []):
         url = ext.get('url', '')
         key = url.removeprefix(_LOCAL)
-        value_key = _TIMED_FIELDS.get(key)
+        value_key = supported.get(key)
         if (not url.startswith(_LOCAL) or key in fields or value_key is None
                 or set(ext) != {'url', value_key}):
             return None
@@ -117,7 +137,11 @@ def clinical_row(resource):
     primary = ('medicationCodeableConcept', 'medicationReference', 'code', 'status',
                'valueQuantity', 'valueString', 'dataAbsentReason', 'interpretation',
                'referenceRange', 'dosage', 'note', 'component')
+    if qualifiers:
+        primary += ('effectiveDateTime', 'effectiveInstant')
     lines = [f'[{ref}]']
+    if qualifiers:
+        lines.extend(qualifier_lines(resource))
     lines.extend(key + ' ' + dense(row.pop(key)) for key in primary if key in row)
     lines.extend(['Timing and source ' + dense(fields), 'Source row ' + source])
     if row:
@@ -126,9 +150,14 @@ def clinical_row(resource):
 
 
 class ObservationRenderer:
-    version = '1'
+    version = '2'
 
-    def __init__(self, mode):
+    def __init__(self, mode, *, version=None):
+        # Replay the original presentation byte for byte when auditing old traces.
+        if version is not None:
+            if version not in ('1', '2'):
+                raise ValueError('Unsupported renderer version')
+            self.version = version
         if mode not in ('raw_fhir', 'compact', 'clinical_list'):
             raise ValueError('Unknown renderer')
         self.mode = mode
@@ -164,11 +193,12 @@ class ObservationRenderer:
                 lines.append('Entry ' + dense(metadata))
             if 'resource' in entry:
                 record = entry['resource']
-                row = clinical_row(record) if self.mode == 'clinical_list' else None
+                qualifiers = self.version != '1'
+                row = clinical_row(record, qualifiers=qualifiers) if self.mode == 'clinical_list' else None
                 if row is not None and not explained:
                     lines.append('Clinical list. Local hour offsets are relative to admission. '
                                  'Check timing assurance and original event wording. A medication event '
                                  'alone does not confirm a dose. For full FHIR use fhir_read if enabled.')
                     explained = True
-                lines.append(row if row is not None else resource_text(record))
+                lines.append(row if row is not None else resource_text(record, qualifiers=qualifiers))
         return '\n'.join(lines)

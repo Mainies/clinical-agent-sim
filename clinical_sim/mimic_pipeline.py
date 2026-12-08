@@ -6,25 +6,25 @@ import json
 from pathlib import Path
 import tempfile
 
-from . import mimic, mimic_extract as raw
+from . import clinical_time, mimic_quality, mimic, mimic_extract as raw
 from .convert import write_json
 from .snapshot import load_snapshot
 from . import view_eval as evaluation
 
-VERSION = 'mimic-local-v1'
+VERSION = 'mimic-local-v2'
 
 
 def cases(db):
     """Stream one admission at a time, including eligible admissions without results."""
     cursor = db.execute("""
         SELECT c.subject_id::VARCHAR,c.hadm_id::VARCHAR,c.first_code,c.gender,c.approximate_age,
-               c.age_top_coded,c.admission_type,e.section,e.payload
+               c.age_top_coded,c.admission_type,c.admission_clock::VARCHAR,e.section,e.payload
         FROM cohort c LEFT JOIN events e ON c.hadm_id::VARCHAR=e.hadm_id
         ORDER BY c.hadm_id::VARCHAR,e.section,e.payload
     """)
     current = None
     while (row := cursor.fetchone()) is not None:
-        subject, admission, code, gender, age, capped, kind, section, payload = row
+        subject, admission, code, gender, age, capped, kind, clock, section, payload = row
         if current != admission:
             if current is not None:
                 yield private, strict, context
@@ -33,7 +33,7 @@ def cases(db):
                            hadm_id=admission, first_code=code)
             strict = dict(cutoff_hours_after_hospital_admission=24,
                           case=dict(gender=gender, approximate_age=age, age_top_coded=capped,
-                                    admission_type=kind), **{k: [] for k in raw.STRICT})
+                                    admission_type=kind, admission_clock=clock), **{k: [] for k in raw.STRICT})
             context = {k: [] for k in raw.CONTEXT}
         if section:
             (strict if section in strict else context)[section].append(json.loads(payload))
@@ -41,9 +41,9 @@ def cases(db):
         yield private, strict, context
 
 
-def chart(root, release, private, strict, context, modules):
+def chart(root, release, private, strict, context, modules, counts):
     # Use numeric surrogate names for the existing batch R4 validator.
-    key = raw.token('snapshot', release, private['subject_id'], private['hadm_id'])
+    key = raw.token('snapshot', VERSION, ','.join(modules), release, private['subject_id'], private['hadm_id'])
     name = 'case-' + str(int(key[:16], 16))
     folder = root / name
     (folder / 'private').mkdir(parents=True)
@@ -51,6 +51,9 @@ def chart(root, release, private, strict, context, modules):
     source = folder / 'private/visible.json'
     write_json(source, packet)
     bundle, ledger, patient, encounter = mimic.convert(packet, name)
+    quality = folder / 'private/quality.json'
+    write_json(quality, mimic_quality.report(packet, bundle, ledger, modules, counts))
+    private['quality_sha256'] = raw.checksum(quality)
     path = folder / 'bundle.json'
     write_json(path, bundle)
     pin = raw.checksum(path)
@@ -59,6 +62,9 @@ def chart(root, release, private, strict, context, modules):
     write_json(folder / 'manifest.json', dict(
         converter=VERSION, fhir_version='4.0.1', bundle_sha256=pin, patient_reference=patient,
         encounter_reference=encounter, clinical_validation=False,
+        chart_only=True, clock_policy=clinical_time.CALENDAR_POLICY,
+        coverage_policy='Selected structured fields from ' + ', '.join(modules)
+                        + '. ICU observations cover selected items only. No inference from absent rows.',
         temporal_policy='Admission +24 hours inclusive. Event and storage must both be known and ordered. '
                         'Storage is an availability proxy. Linked ED context may precede admission. '
                         'ED triage uses arrival as proxy. ED chart-only times do not prove availability.',
@@ -67,7 +73,8 @@ def chart(root, release, private, strict, context, modules):
         ed_unit_policy='No ED unit inference.', task_policy='Read-only fixed snapshot.'))
     private.update(chart=name, counts={k: len(rows) for k, rows in {**strict, **context}.items()
                                       if isinstance(rows, list)})
-    return dict(id=name, label='Admission ' + name[5:13], bundle=f'{name}/bundle.json', bundle_sha256=pin)
+    return dict(id=name, label='Admission ' + name[5:13], bundle=f'{name}/bundle.json', bundle_sha256=pin,
+                manifest_sha256=raw.checksum(folder / 'manifest.json'), chart_only=True)
 
 
 def questions(root, catalog, ed):
@@ -79,7 +86,7 @@ def questions(root, catalog, ed):
     tasks = ['presentation', 'medication_administration'] if ed else ['medication_administration']
     for entry in catalog:
         name = entry['id']
-        access, pin = load_snapshot(root / entry['bundle'], evaluation.mimic_base(), entry['bundle_sha256'])
+        access, pin = load_snapshot(root / entry['bundle'], evaluation.mimic_base(), entry['bundle_sha256'], entry=entry)
         snapshots[name] = evaluation.snapshot_pin(access, pin)
         targets = evaluation.independent_references(name, access.expected)
         for task in tasks:
@@ -137,9 +144,13 @@ def build(args):
             if args.ed:
                 raw.attach(db, args.ed, 'edstays triage vitalsign medrecon', sources)
             audit = raw.extract(db, args.icu, args.ed)
+            counts = mimic_quality.by_admission(db)
             for private, strict, context in cases(db):
-                catalog.append(chart(root, args.release, private, strict, context, modules))
+                catalog.append(chart(root, args.release, private, strict, context, modules,
+                                     counts.pop(private['hadm_id'], {})))
                 linkage.append(private)
+            if counts:
+                raise ValueError("Unmatched quality counts")
         if len(catalog) != admissions or any(raw.file_version(path) != version for path, version, _ in sources.values()):
             raise ValueError('Incomplete extraction or changed source tables')
         write_json(root / 'cohort.json', dict(version=VERSION, cases=catalog, clinical_scoring=False, chart_only=True))
@@ -149,13 +160,13 @@ def build(args):
             totals.update(item['counts'])
         summary['visible_rows'] = dict(totals)
         write_json(root / 'manifest.private.json', dict(
-            version=VERSION, release=args.release, split='development', modules=modules,
+            version=VERSION, quality_version=mimic_quality.VERSION, release=args.release, split='development', modules=modules,
             patient_filters={k: raw.token('membership', *sorted(v)) for k, v in
                              [('include', include), ('exclude', exclude)] if v is not None},
             screen=args.screen, rules=rules, limit_patients=args.limit_patients, summary=summary,
             source_sha256={k: v[2] for k, v in sources.items()}, duckdb=duckdb.__version__,
             code_sha256={p.name: raw.checksum(p) for p in map(Path, (
-                __file__, raw.__file__, mimic.__file__, evaluation.__file__))},
+                __file__, raw.__file__, mimic.__file__, clinical_time.__file__, mimic_quality.__file__, evaluation.__file__))},
             evaluation_sha256=raw.checksum(root / 'evaluation/manifest.json'),
             temporal_counts=audit, cases=linkage, clinical_validation=False))
         root.rename(out)

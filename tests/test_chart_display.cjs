@@ -172,11 +172,13 @@ test('chart search follows the published section map and opens exact source refe
 
 test('observation order uses comparable event clocks and preserves source order for ties', () => {
   const prefix='https://clinical-agent-sim.invalid/fhir/StructureDefinition/';
-  const hour = (value, name='observed-hour') => ({extension:[{url:prefix+name,valueDecimal:value}]});
+  const hour = (value, name='observed-hour') => ({encounter:{reference:'Encounter/a'},extension:[{url:prefix+name,valueDecimal:value}]});
   const early = hour(-1), late = hour(0), tie = hour(0), documented = hour(5,'available-hour');
   const records = [early,documented,late,tie];
   assert.deepEqual(f.observationOrder(records),[late,tie,early,documented]);
   assert.equal(records[0],early);
+  assert.equal(f.observationOrder([early,{...late,encounter:{reference:'Encounter/b'}}]),null);
+  assert.equal(f.observationOrder([{...early,encounter:undefined}]),null);
   const first={effectiveDateTime:'2026-01-03T11:00:00+11:00'}, second={effectiveInstant:'2026-01-03T01:00:00Z'};
   assert.deepEqual(f.observationOrder([first,second]),[second,first]);
   assert.equal(f.observationOrder([first,early]),null);
@@ -313,4 +315,46 @@ test('qualified and multiple ranges stay in the source and explicit flags remain
 test('review filtering matches either spelling of the micro sign', () => {
   const entries = [{shared:{lab_trends:{title:'Test',fields:[{label:'Result',value:'1 µmol/L'}]}}}];
   assert.deepEqual(f.filterRows(entries,'lab_trends','μmol/l'),entries);
+});
+
+test('visible result context stays bound to its resource version and preserves qualified text', () => {
+  const r = {resourceType:'Observation',id:'x',meta:{versionId:'2'},valueString:'<5'};
+  const context = {version:'2',units:['mg/L'],stored_clock:'2026-01-02T08:00:00+00:00',clock_basis:'deidentified-wall-clock'};
+  const chart = {resources:[r],record_context:{'Observation/x':context}};
+  const [entry] = f.chartIndex(chart);
+  assert.equal(f.value(r,entry.context),'<5 mg/L');
+  assert.match(entry.detail,/Stored \(documentation proxy\): 2026-01-02T08:00:00\+00:00/);
+  assert.match(entry.detail,/Offset is synthetic/);
+  assert.match(f.value(r,{units:['mg/L','g/L']}),/conflicting source units/);
+  context.version = '1';
+  assert.doesNotMatch(f.chartIndex(chart)[0].detail,/mg\/L|Stored/);
+  const order = {resourceType:'MedicationRequest',id:'stop',doNotPerform:true,status:'active'};
+  assert.match(f.chartIndex({resources:[order]})[0].detail,/Do not perform this order/);
+  assert.doesNotMatch(f.recordLines({...order,doNotPerform:false}).join(' '),/Do not perform this order/);
+});
+
+test('target encounter owns the cutoff and prior presentation never fills a gap', () => {
+  const url = 'https://clinical-agent-sim.invalid/fhir/StructureDefinition/cutoff-hour';
+  const visit = (id,valueDecimal) => ({resourceType:'Encounter',id,extension:[{url,valueDecimal}]});
+  const chart = {resources:[visit('old',72),visit('new',24)],snapshot_info:{encounter_reference:'Encounter/new'},
+    views:{presentation:[{ref:'Encounter/old',title:'Prior visit',fields:[]}]}};
+  const scope = f.encounterScope(chart);
+  assert.equal(scope.cutoff,24);
+  const index = f.chartIndex(chart);
+  const groups = f.presentationGroups(index,scope);
+  assert.deepEqual(groups.shown,[]);
+  assert.equal(groups.remaining[0].ref,'Encounter/old');
+  chart.snapshot_info.encounter_reference = 'Encounter/missing';
+  assert.equal(f.encounterScope(chart).cutoff,undefined);
+  delete chart.snapshot_info;
+  assert.equal(f.encounterScope(chart).visit,undefined);
+  assert.equal(f.presentationGroups(index,f.encounterScope(chart)).shown[0].ref,'Encounter/old');
+  assert.equal(f.scopeNotice({coverage_policy:'Partial',clock_policy:'Shifted',private:'secret'}),'Shifted Partial');
+});
+
+test('calendar ordering preserves microseconds and equal instants across offsets', () => {
+  const early = {effectiveDateTime:'2100-01-01T10:00:00.000001+00:00'};
+  const late = {effectiveDateTime:'2100-01-01T10:00:00.000002+00:00'};
+  const tie = {effectiveDateTime:'2100-01-01T11:00:00.0000020+01:00'};
+  assert.deepEqual(f.observationOrder([early,late,tie]),[late,tie,early]);
 });

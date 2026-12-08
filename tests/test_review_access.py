@@ -12,7 +12,7 @@ from clinical_sim.fhir_access import FhirAccess, InfrastructureError, ToolInputE
 from clinical_sim.graph_runner import ConsultationEngine
 from clinical_sim.harness import Profile
 from clinical_sim.reference_patient import compile_chart
-from clinical_sim.trace_review import TraceError, review, review_directory
+from clinical_sim.trace_review import TraceError, check_review, check_view, review, review_directory
 from test_agent import FakeModel, answer, call
 
 
@@ -28,6 +28,13 @@ class ReviewAccessTests(unittest.TestCase):
         base = Profile.load(Path(__file__).resolve().parents[1]/'config/shared-views.json')
         self.assertNotIn('chart_review', base.registry().entries)
         self.profile = replace(base, tools=(*base.tools, 'chart_review'))
+
+    def test_legacy_pages_require_original_checkout_even_for_current_preset(self):
+        for operation, check in [('chart_review', check_review), ('clinical_view', check_view)]:
+            entry = deepcopy(self.profile.registry().entries[operation])
+            entry['output_schema']['properties']['view']['properties']['version']['const'] = '1'
+            with self.assertRaisesRegex(TraceError, 'projection version 1.*original checkout'):
+                check({'name': operation}, {'capabilities': {operation: entry}})
 
     def test_page_parity_filters_and_scope(self):
         for name, expected in build_operations(self.server.values()).items():

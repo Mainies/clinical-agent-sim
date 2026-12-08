@@ -79,6 +79,12 @@ class ConsultationEngine:
 
 
 async def _run(engine, access, config, question, log, model):
+    if getattr(access, 'chart_only', False):
+        # Only the built-in deterministic navigation check may consume these
+        # snapshots. A model name, endpoint or injected provider is insufficient.
+        from .navigation_script import NavigationScript
+        if type(model) is not NavigationScript:
+            raise ValueError('This snapshot is for chart review only')
     profile = engine.profile
     limits = profile.limits
     if profile.accounting == 'usage' and engine.budget is BudgetController:
