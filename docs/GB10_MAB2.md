@@ -228,3 +228,34 @@ The reader starts on a disagreement when available. Inspect the submitted finish
 The renderer uses deterministic formatting and schema checks. It makes no model calls and adds no generated interpretation. Original prompts, model proposals and returned chart content may appear verbatim. Only the reviewer writes notes.
 
 Each invocation creates a fresh private HTML snapshot alongside the logs. Regenerate it after additional episodes finish. Large comparisons can take substantial browser memory. Open the file on the authorised machine and keep exported review notes there. No viewer server is needed. The GitHub checkout contains the reader code only. The separate [MIMIC reader](BENCHMARK_READER.md) uses locally prepared MIMIC releases.
+
+## Compare context, output limits and prompt wording
+
+Run this on the dedicated GB10 with the isolated benchmark FHIR service available, the original model downloaded and the existing mab2 environment installed. Finish other model jobs first.
+
+```sh
+bash scripts/gb10.sh mab2 sweep --manage-server
+bash scripts/gb10.sh mab2 review --open
+```
+
+The first command authorises the existing launcher to replace its own model container when the advertised context differs. It starts at 16,384 and leaves the model at 65,536 if successful. It checks the actual model ID and max_model_len via the local models endpoint. A missing or incorrect advertised limit stops the sweep. The FHIR service is unchanged. To restore the original serving limit use `MEDGEMMA_CONTEXT=16384 bash scripts/gb10.sh serve`.
+
+By default the same ten original development tasks run once in each condition, using MCP flat throughout. Select a different fixed interface with `--interface direct` or `--interface mcp`. The existing run and compare commands retain the original adapted prompt and 1,024 output cap. All conditions use temperature zero, thinking disabled, one structured call per turn and eight turns including finish.
+
+| Condition | Served context | Maximum new tokens per turn | Prompt |
+|---|---:|---:|---|
+| Baseline | 16,384 | 1,024 | Original adaptation |
+| A | 65,536 | 1,024 | Original adaptation |
+| B | 65,536 | 4,096 | Original adaptation |
+| C | 65,536 | 4,096 | serial-v1 |
+| D | 65,536 | 1,024 | serial-v1 |
+
+The shorter prompt replaces the extensive planning instructions with serial tool use, patient matching, conditional action and typed submission rules. The clinical question, schemas, simulated writes and grader stay fixed. Compare Baseline→A for context, A→B and D→C for generation, A→D and B→C for prompt. The saved contrasts count gains and losses only for jointly scored tasks. Review exclusions alongside scores. A rejected context request can be unscored, whereas a returned length stop can still lead to a scored protocol failure. A larger server limit does not add evidence to short requests. Fixed order, a single run per cell and previously inspected examples make this an engineering pilot.
+
+### Inspect patient selection
+
+The runner sends the full current episode history, including tool replies, on each successful continuation. There is no separate memory updater, guaranteed patient binding or carry-over between questions. The private grader checks the reference patient's presence after finish. That check does not validate every patient reference used by the model.
+
+In the viewer choose **Patient lookup flags**. Inspect the original demographics, search arguments, returned Patient IDs, proposed references and matching tool replies in order. The offline comparison tracks IDs visible on earlier returned pages, including ambiguous pages. It compares the last path component of common patient and subject arguments. It cannot prove identity, interpret arbitrary identifiers or guarantee detection of mistakes. A changed proposal can be a correction. An absent earlier lookup can be appropriate when the task supplies an ID. A rejected proposal may never have executed. No flags or answer keys are fed back into the model. The same diagnostics work on historical logs where the relevant messages were saved.
+
+Use **Length stop** for generation cutoffs and **Repeated proposals** for identical arguments. Per-turn token counts are shown when reported. Per-condition manifests retain the prompt hash, schema, requested generation limit and advertised server context. Incomplete runs remain inspectable with `review --run /path/to/sweep`. Keep the entire directory and reviewer exports private.

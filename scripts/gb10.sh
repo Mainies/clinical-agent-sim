@@ -209,7 +209,7 @@ case "${1:-help}" in
         bench status ;;
     help|-h|--help)
         echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
-        echo 'bash scripts/gb10.sh mab2 {fetch|check|run|compare|report|trace|review} [options]  (docs/GB10_MAB2.md)'
+        echo 'bash scripts/gb10.sh mab2 {fetch|check|run|compare|sweep|report|trace|review} [options]  (docs/GB10_MAB2.md)'
         echo 'Retry individual installation stages with stanford, clinseek-env or images.' ;;
     *) fail "Unknown step: $1" ;;
 esac

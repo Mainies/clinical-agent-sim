@@ -136,14 +136,19 @@ class UpstreamIntegration(unittest.TestCase):
                 return json.dumps(fixtures())
             return read(path, *args, **kwargs)
 
+        context = 16384
+        model_id = "fixture"
+        payloads = []
         def wire(request, **kwargs):
             if request.url.endswith("/models"):
-                body = {"data": [{"id": "fixture"}]}
+                body = {"data": [{"id": model_id, "max_model_len": context}]}
             elif request.url.endswith("/chat/completions"):
                 messages = json.loads(request.body)["messages"]
                 self.assertNotIn("private-id", request.body.decode())
                 self.assertNotIn("private-answer", request.body.decode())
                 probe = messages[0]["role"] == "user"
+                if not probe:
+                    payloads.append(json.loads(request.body))
                 calc = probe and len(messages) == 1
                 args = (
                     {"expression": "730+1"}
@@ -236,6 +241,44 @@ class UpstreamIntegration(unittest.TestCase):
                 network.assert_not_called()
                 self.assertIn("Recorded", str(output.call_args))
                 self.assertNotIn("private-id", str(output.call_args_list))
+
+            # Drive all five cells through the real CLI, upstream grader and MCP.
+            # Only the HTTP endpoints and model server restart are simulated.
+            from clinical_sim.mab2_sweep import CELLS, SERIAL
+            from clinical_sim.mab2_reader import collect
+            model_id = "google/medgemma-2-26B-A4B-it"
+            payloads.clear()
+
+            def restart(command, *, env, check):
+                nonlocal context
+                self.assertEqual(command[-1], "serve")
+                context = int(env["MEDGEMMA_CONTEXT"])
+
+            from types import SimpleNamespace
+            with (
+                patch("sys.argv", ["mab2","--root",tmp,"sweep","--manage-server"]),
+                patch.object(Path,"read_text",substitute),
+                patch.object(requests.adapters.HTTPAdapter,"send",side_effect=wire),
+                patch("clinical_sim.mab2_sweep.subprocess", SimpleNamespace(run=restart)),
+                redirect_stdout(None),
+            ):
+                self.assertEqual(mab2.main(), 0)
+            parent = next((root/"runs/mab2").glob("*/sweep.json")).parent
+            self.assertEqual(len(payloads), 50)
+            for i,(label,limit,cap,variant) in enumerate(CELLS):
+                manifest = json.loads((parent/label/"manifest.json").read_text())
+                self.assertEqual(manifest["context_limit"], limit)
+                self.assertEqual(manifest["max_tokens"], cap)
+                self.assertEqual(manifest["arm"], "mcp-flat")
+                for payload in payloads[i*10:i*10+10]:
+                    self.assertEqual(payload["max_tokens"],cap)
+                    self.assertEqual(payload["messages"][0]["content"] == SERIAL,variant=="serial-v1")
+            data = collect([parent/c[0] for c in CELLS])
+            self.assertEqual(len(data["rows"]),10)
+            self.assertTrue(all(len(r["arms"])==5 for r in data["rows"]))
+            self.assertNotIn("private-answer",json.dumps(data))
+            contrasts = json.loads((parent/"contrasts.json").read_text())
+            self.assertTrue(all(v["paired"]==10 for v in contrasts.values()))
 
     def test_mcp_search_equivalence_and_bad_nested_argument(self):
         from clinical_sim.mab2 import calculate, schemas_for

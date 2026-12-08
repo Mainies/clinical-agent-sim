@@ -154,10 +154,16 @@ class BenchmarkHTTP(requests.Session):
         return response
 
 
+class ContextLimitError(RuntimeError):
+    """The server rejected the request before generation because it exceeded context."""
+
+
 class Model:
     def __init__(self, port, name):
         self.base = f"http://127.0.0.1:{port}/v1"
         self.name = name
+        self.max_tokens = 1024
+        self.served_context = None
         self.http = requests.Session()
         self.http.trust_env = False
         if key := os.getenv("MAB2_API_KEY"):
@@ -172,8 +178,20 @@ class Model:
             timeout=180,
         )
         if response.status_code != 200:
+            if response.status_code == 400 and any(
+                marker in response.text.lower() for marker in
+                ("maximum context length", "context_length_exceeded", "exceeds the context window",
+                 "exceeds the available context", "exceed the model's context length")
+            ):
+                raise ContextLimitError("Model request exceeds context")
             raise RuntimeError(f"Local model HTTP {response.status_code} on {route}")
         return response.json()
+
+    def context_limit(self):
+        matches = [m for m in self.request("/models")["data"] if m["id"] == self.name]
+        if len(matches) != 1:
+            raise RuntimeError("Configured model is not uniquely advertised")
+        return matches[0].get("max_model_len")
 
     def chat(self, messages, schemas):
         return self.request(
@@ -184,7 +202,7 @@ class Model:
                 "tools": schemas,
                 "temperature": 0,
                 "parallel_tool_calls": False,
-                "max_tokens": 1024,
+                "max_tokens": self.max_tokens,
                 "chat_template_kwargs": {"enable_thinking": False},
             },
         )
@@ -354,6 +372,14 @@ def main():
         "report", help="Inspect the latest saved run or a run directory offline"
     )
     review.add_argument("directory", nargs="?", type=Path)
+    sweep = commands.add_parser("sweep", help="Five matched context, generation and prompt conditions")
+    sweep.add_argument("--model", default="google/medgemma-2-26B-A4B-it")
+    sweep.add_argument("--port", type=int, default=8000)
+    sweep.add_argument("--suite", choices=("original", "new"), default="original")
+    sweep.add_argument("--interface", choices=mab2_trace.ARMS, default="mcp-flat")
+    sweep.add_argument("--per-family", type=int, choices=range(1,31), default=1)
+    sweep.add_argument("--manage-server", action="store_true", required=True,
+                       help="Allow the GB10 launcher to replace its own model container at context changes")
     for action in ("check", "run", "compare"):
         sub = commands.add_parser(action)
         sub.add_argument("--model", required=True)
@@ -381,14 +407,18 @@ def main():
 
     http = BenchmarkHTTP()
     system, tasks, tools, grade = load(path, args.suite, http=http)
-    source_hash = hashlib.sha256(system.encode()).hexdigest()
-    system = adapt_prompt(system)
     model = Model(args.port, args.model)
     selected = select(tasks, getattr(args, "per_family", 1))
-    check(model, tools)
     bundle = http.get(FHIR + "Patient", params={"_count": 1}).json()
     if not bundle.get("entry"):
         raise RuntimeError("Empty benchmark FHIR server")
+    if args.action == "sweep":
+        from .mab2_sweep import sweep
+        return sweep(args, model, system, selected, tools, grade, http)
+    source_hash = hashlib.sha256(system.encode()).hexdigest()
+    system = adapt_prompt(system)
+    model.served_context = model.context_limit()
+    check(model, tools)
     print(
         "Synthetic tool loop and FHIR search passed. Use only the isolated benchmark database."
     )
@@ -415,9 +445,11 @@ def run_arm(
     arm="direct",
     transport=None,
     parent=None,
+    cell=None,
+    prompt_version="original",
 ):
     output = (
-        parent / arm
+        parent / (cell or arm)
         if parent is not None
         else (
             args.root
@@ -437,6 +469,14 @@ def run_arm(
         "suite": args.suite,
         "steps": STEPS,
         "memory": False,
+        "history": "full episode messages, reset between tasks",
+        "prompt_version": prompt_version,
+        "cell": cell,
+        "context_limit": model.served_context,
+        "max_tokens": model.max_tokens,
+        "thinking": False,
+        "temperature": 0,
+        "parallel_tool_calls": False,
         "writes": "simulated",
         "tasks": [t["id"] for t in selected],
         "arm": arm,
@@ -471,7 +511,8 @@ def run_arm(
                 row.get("error", ""),
                 flush=True,
             )
-            if outcome == "unscored" and row["stage"] == "model":
+            if (outcome == "unscored" and row["stage"] == "model"
+                    and row.get("error") != "ContextLimitError"):
                 break
     counts["not_run"] = len(selected) - sum(counts.values())
     print(dict(counts), "passes without chart reads", sum(without_reads.values()))

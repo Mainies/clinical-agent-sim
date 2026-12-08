@@ -119,11 +119,15 @@ def saved_paths(args):
             p
             for p in root.glob("*")
             if (p / "episodes.jsonl").exists()
+            or (p / "sweep.json").exists()
             or any((p / arm / "episodes.jsonl").exists() for arm in ARMS)
         )
         if not runs:
             raise SystemExit("No saved benchmark runs found.")
         directory = runs[-1]
+    if (directory / "sweep.json").exists():
+        from .mab2_sweep import CELLS
+        return directory, [directory / label for label, *_ in CELLS]
     paths = (
         [directory / a for a in ARMS]
         if any((directory / arm).is_dir() for arm in ARMS)
@@ -167,7 +171,7 @@ def show(args):
                     len(m.get("tool_calls") or []) > 1 for m in row["messages"]
                 ):
                     continue
-                groups.setdefault(key, []).append((log, offset, arm, schemas))
+                groups.setdefault(key, []).append((log, offset, manifest.get("cell") or arm, schemas))
     if not groups:
         raise SystemExit("No matching completed episodes. Check the run, task and arm.")
     for key, records in groups.items():

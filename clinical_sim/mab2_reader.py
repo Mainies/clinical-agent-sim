@@ -7,6 +7,7 @@ import webbrowser
 
 from .mab2_trace import ARMS, arguments, saved_paths
 from .offline_reader import html
+from .mab2_patient_audit import annotate
 
 
 def turns(row, schemas):
@@ -51,11 +52,14 @@ def collect(paths):
             continue
         raw = (path / 'manifest.json').read_bytes()
         manifest = json.loads(raw)
-        arm = manifest.get('arm', 'direct')
-        if arm not in ARMS or arm in manifests:
+        interface = manifest.get('arm', 'direct')
+        arm = manifest.get('cell') or interface
+        if interface not in ARMS or arm not in (*ARMS, 'baseline','a','b','c','d') or arm in manifests:
             raise ValueError('Unexpected or duplicate benchmark arm')
         schemas = {t['function']['name']: t['function']['parameters'] for t in manifest['tools']}
-        manifests[arm] = dict(model=manifest.get('model'), suite=manifest.get('suite'),
+        manifests[arm] = dict(interface=interface, context=manifest.get('context_limit'),
+                              output=manifest.get('max_tokens'), prompt=manifest.get('prompt_version'),
+                              prompt_hash=manifest.get('prompt_sha256'), model=manifest.get('model'), suite=manifest.get('suite'),
                               steps=manifest.get('steps'), upstream=manifest.get('upstream'),
                               digest=sha256(raw).hexdigest(), schemas=schemas)
         expected = set(manifest.get('tasks', []))
@@ -77,7 +81,7 @@ def collect(paths):
                     raise ValueError('Cannot compare different prompts under the same task ID')
                 history = turns(episode, schemas)
                 row['arms'][arm] = dict(
-                    digest=sha256(line).hexdigest(), score=episode['score'], status=episode['status'],
+                    patientFlags=annotate(history), digest=sha256(line).hexdigest(), score=episode['score'], status=episode['status'],
                     outcome=outcome(episode, history), stage=episode.get('stage'), error=episode.get('error'),
                     system=[m['content'] for m in messages if m['role']=='system'], turns=history,
                     answer=[t['value'] for t in episode.get('trace', []) if t.get('type')=='finish'],
@@ -93,6 +97,14 @@ def collect(paths):
 def build(args):
     directory, paths = saved_paths(args)
     data = collect(paths)
+    if (directory / 'sweep.json').exists():
+        plan = json.loads((directory / 'sweep.json').read_text())
+        contrasts = directory / 'contrasts.json'
+        if contrasts.exists():
+            data['contrasts'] = json.loads(contrasts.read_text())
+        for cell in plan['cells']:
+            if cell['id'] not in data['manifests']:
+                data['warnings'].append('No recorded episodes for ' + cell['id'])
     document = html([data], 'mab2_reader.js')
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory,
                                      prefix='review-', suffix='.private.html', delete=False) as output:

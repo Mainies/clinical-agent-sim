@@ -102,11 +102,21 @@ def report(root, directory, checkout, pin):
         runs = sorted(
             p
             for p in (root / "runs/mab2").glob("*")
-            if (p / "episodes.jsonl").exists() or (p / "direct/episodes.jsonl").exists()
+            if any((p / name).exists() for name in ("episodes.jsonl", "direct/episodes.jsonl", "sweep.json"))
         )
         if not runs:
             raise SystemExit("No saved MedAgentBench v2 runs found.")
         directory = runs[-1]
+    if (directory / "sweep.json").exists():
+        from .mab2_sweep import CELLS
+        for label, *_ in CELLS:
+            if (directory / label / "episodes.jsonl").exists():
+                print("Condition", label)
+                report(root, directory / label, checkout, pin)
+        contrasts = directory / "contrasts.json"
+        if contrasts.exists():
+            print(contrasts.read_text())
+        return
     if (directory / "direct").is_dir():
         for arm in ("direct", "mcp", "mcp-flat"):
             if (directory / arm / "episodes.jsonl").exists():
