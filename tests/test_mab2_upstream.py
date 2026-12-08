@@ -1,0 +1,222 @@
+"""Optional integration uses pinned upstream code, synthetic tasks and fake HTTP."""
+
+import json
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from clinical_sim import mab2_upstream as adapter
+
+
+def fixtures():
+    return [
+        {
+            "id": f"task{family}_{i}",
+            "instruction": "Read the chart",
+            "context": "At admission",
+            "sol": ["private-answer"],
+            "eval_MRN": "private-id",
+        }
+        for family in range(1, 11)
+        for i in range(30)
+    ]
+
+
+class PublicInputs(unittest.TestCase):
+    def test_allowlist_and_reject_duplicate_ids(self):
+        rows = fixtures()
+        rows[0]["future_reference"] = "private"
+        public = adapter._public_tasks(rows)
+        self.assertEqual(set(public[0]), {"id", "instruction", "context"})
+        rows[1]["id"] = rows[0]["id"]
+        with self.assertRaises(ValueError):
+            adapter._public_tasks(rows)
+
+
+@unittest.skipUnless(os.environ.get("MAB2_CHECKOUT"), "Requires pinned upstream code")
+class UpstreamIntegration(unittest.TestCase):
+    def load_fixture(self, suite):
+        read = Path.read_text
+
+        def substitute(path, *args, **kwargs):
+            if path.suffix == ".json" and path.parent.name == "medagentbench":
+                return json.dumps(fixtures())
+            return read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", substitute):
+            self.http = Mock()
+            return adapter.load(
+                Path(os.environ["MAB2_CHECKOUT"]), suite, http=self.http
+            )
+
+    def test_legacy_answer_and_unavailable_patient(self):
+        _, tasks, tools, grade = self.load_fixture("original")
+        self.assertNotIn("calculator", tools)
+        self.assertEqual(tools["finish"].json_schema()["name"], "finish")
+        finish = [{"type": "finish", "value": ["private-answer"]}]
+        get = self.http.get
+        get.return_value.json.return_value = {"entry": []}
+        with self.assertRaises(RuntimeError):
+            grade(tasks[0], finish)
+        get.return_value.json.return_value = {
+            "entry": [{"resource": {"resourceType": "Patient", "id": "private-id"}}]
+        }
+        self.assertTrue(grade(tasks[0], finish))
+        self.assertFalse(grade(tasks[0], [{"type": "finish", "value": []}]))
+        with self.assertRaises(ValueError):
+            grade(tasks[0], [])
+
+    def test_new_rule_reads_chart_and_requires_order(self):
+        _, tasks, _, grade = self.load_fixture("new")
+        patient = Mock()
+        patient.json.return_value = {
+            "entry": [{"resource": {"resourceType": "Patient", "id": "private-id"}}]
+        }
+        empty = Mock(
+            status_code=200, headers={}, text='{"resourceType":"Bundle","entry":[]}'
+        )
+        get = self.http.get
+        get.side_effect = [patient, empty]
+        self.assertFalse(grade(tasks[0], [{"type": "finish", "value": [-1]}]))
+        self.assertIn("/fhir/Procedure?", get.call_args.args[0])
+        get.side_effect = [patient, empty]
+        order = {
+            "resourceType": "ServiceRequest",
+            "status": "active",
+            "intent": "order",
+            "subject": {"reference": "Patient/private-id"},
+            "code": {"coding": [{"code": "74177"}]},
+            "note": {"text": "renal mass follow-up"},
+        }
+        trace = [
+            {
+                "type": "tool_call",
+                "name": "fhir_service_request_create",
+                "call_id": "order",
+                "arguments": order,
+            },
+            {"type": "tool_output", "call_id": "order", "output": {"simulated": True}},
+            {
+                "type": "tool_call",
+                "name": "finish",
+                "call_id": "done",
+                "arguments": {"value": [-1]},
+            },
+            {"type": "tool_output", "call_id": "done", "output": [-1]},
+            {"type": "finish", "value": [-1]},
+        ]
+        self.assertTrue(grade(tasks[0], trace))
+
+    def test_tool_uses_injected_transport_and_single_slash(self):
+        _, _, tools, _ = self.load_fixture("new")
+        tool = tools["patient_search"]
+        args = tool.input_schema.model_validate(
+            {"identifier": "example", "birthdate": None, "family": None, "given": None}
+        )
+        self.http.get.return_value.json.return_value = {"entry": []}
+        self.assertEqual(tool(args), {"entry": []})
+        self.http.get.assert_called_once_with(
+            "http://localhost:8080/fhir/Patient", params={"identifier": "example"}
+        )
+
+    def test_both_pilots_from_cli_with_synthetic_services(self):
+        """Exercise all 20 rules, including the no-read diagnostic, offline."""
+        from contextlib import redirect_stdout
+        from tempfile import TemporaryDirectory
+
+        import requests
+
+        from clinical_sim import mab2
+
+        read = Path.read_text
+
+        def substitute(path, *args, **kwargs):
+            if path.suffix == ".json" and path.parent.name == "medagentbench":
+                return json.dumps(fixtures())
+            return read(path, *args, **kwargs)
+
+        def wire(request, **kwargs):
+            if request.url.endswith("/models"):
+                body = {"data": [{"id": "fixture"}]}
+            elif request.url.endswith("/chat/completions"):
+                messages = json.loads(request.body)["messages"]
+                self.assertNotIn("private-id", request.body.decode())
+                self.assertNotIn("private-answer", request.body.decode())
+                probe = messages[0]["role"] == "user"
+                calc = probe and len(messages) == 1
+                args = (
+                    {"expression": "730+1"}
+                    if calc
+                    else {"value": [731 if probe else -1]}
+                )
+                fn = {
+                    "name": "calculator" if calc else "finish",
+                    "arguments": json.dumps(args),
+                }
+                call = {"id": "fixture", "type": "function", "function": fn}
+                body = {"choices": [{"message": {"tool_calls": [call]}}]}
+            else:
+                self.assertEqual(request.method, "GET")
+                patient = {
+                    "resourceType": "Patient",
+                    "id": "private-id",
+                    "birthDate": "1970-01-01",
+                }
+                entries = [{"resource": patient}] if "/Patient?" in request.url else []
+                body = {
+                    "resourceType": "Bundle",
+                    "entry": entries,
+                    "total": len(entries),
+                }
+            response = requests.Response()
+            response.status_code = 200
+            response.headers["Content-Type"] = "application/json"
+            response._content = json.dumps(body).encode()
+            return response
+
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "benchmarks").mkdir()
+            (root / "benchmarks/MedAgentBenchV2").symlink_to(
+                Path(os.environ["MAB2_CHECKOUT"]).resolve()
+            )
+            for suite in ("original", "new"):
+                argv = [
+                    "mab2",
+                    "--root",
+                    tmp,
+                    "run",
+                    "--model",
+                    "fixture",
+                    "--suite",
+                    suite,
+                ]
+                with (
+                    patch("sys.argv", argv),
+                    patch.object(Path, "read_text", substitute),
+                    patch.object(
+                        requests.adapters.HTTPAdapter, "send", side_effect=wire
+                    ),
+                    redirect_stdout(None),
+                ):
+                    self.assertEqual(mab2.main(), 0)
+            summaries = list((root / "runs/mab2").glob("*/summary.json"))
+            self.assertEqual(len(summaries), 2)
+            for path in summaries:
+                summary = json.loads(path.read_text())
+                self.assertEqual(len(summary["families"]), 10)
+                self.assertEqual(
+                    sum(summary["passes_without_reads"].values()),
+                    summary["totals"]["pass"],
+                )
+                if (
+                    json.loads(path.with_name("manifest.json").read_text())["suite"]
+                    == "new"
+                ):
+                    self.assertEqual(
+                        set(summary["passes_without_reads"]),
+                        {f"task{i}" for i in range(4, 9)},
+                    )

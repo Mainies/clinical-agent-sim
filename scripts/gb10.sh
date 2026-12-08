@@ -61,7 +61,7 @@ if torch.version.cuda is not None:
     esac
     uv pip freeze --python "$dir/bin/python" > "$state/$name.freeze"
 }
-bootstrap() {
+prepare_uv() {
     need git
     mkdir -p "$envs" "$root/models" "$data/text" "$root/runs"
     if ! command -v uv >/dev/null; then
@@ -69,6 +69,9 @@ bootstrap() {
         python3 -m venv "$state/bootstrap" || fail 'Install uv or the system python3-venv package'
         "$state/bootstrap/bin/python" -m pip install uv
     fi
+}
+bootstrap() {
+    prepare_uv
     venv sim 3.12 -r requirements.lock.txt
     venv hub 3.12 'huggingface-hub>=1,<2'
     bench fetch
@@ -76,8 +79,12 @@ bootstrap() {
 }
 image() {
     local name=$1 tag=$2
+    set -- "$tag"
+    if [[ "$name" == stanford && -n "${STANFORD_PLATFORM:-}" ]]; then
+        set -- --platform "$STANFORD_PLATFORM" "$@"
+    fi
     if [[ ! -s "$state/$name.image" ]]; then
-        docker pull "$tag" || return 1
+        docker pull "$@" || return 1
         docker image inspect --format '{{.Id}}' "$tag" > "$state/$name.image" || return 1
     fi
     docker image inspect --format '{{.Architecture}} {{.Id}}' "$(cat "$state/$name.image")"
@@ -147,8 +154,26 @@ case "${1:-help}" in
         nvidia-smi
         exec python3 "$repo/scripts/gb10_server.py" "$repo" "$root" "$model" ;;
     probe) bench probe ;;
+    mab2)
+        shift
+        if [[ ${1:-} == fetch ]]; then
+            prepare_uv
+            # The upstream tool definitions import the SDK even with local inference.
+            venv mab2 3.12 openai==1.76.0 pydantic==2.11.3 httpx==0.28.1 'requests>=2.32.3,<3'
+        fi
+        [[ -x "$envs/mab2/bin/python" && -s "$state/mab2.freeze" ]] || fail 'Run bash scripts/gb10.sh mab2 fetch first'
+        bypass="${no_proxy:-${NO_PROXY:-}},127.0.0.1,localhost"
+        export NO_PROXY="$bypass" no_proxy="$bypass"
+        exec "$envs/mab2/bin/python" -B -m clinical_sim.mab2 --root "$root" "$@" ;;
     fhir)
-        exec docker run --rm -p 127.0.0.1:8080:8080 "$(cat "$state/stanford.image")" ;;
+        need docker
+        mkdir -p "$state"
+        image stanford "${STANFORD_IMAGE:-jyxsu6/medagentbench:latest}"
+        set -- --rm -p 127.0.0.1:8080:8080 "$(cat "$state/stanford.image")"
+        if [[ -n "${STANFORD_PLATFORM:-}" ]]; then
+            set -- --platform "$STANFORD_PLATFORM" "$@"
+        fi
+        exec docker run "$@" ;;
     worker)
         [[ -s "$med/src/server/tasks/medagentbench/refsol.py" ]] || fail 'Install Stanford refsol.py first'
         cd "$med"
@@ -184,6 +209,7 @@ case "${1:-help}" in
         bench status ;;
     help|-h|--help)
         echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
+        echo 'bash scripts/gb10.sh mab2 {fetch|check|run} [options]  (docs/GB10_MAB2.md)'
         echo 'Retry individual installation stages with stanford, clinseek-env or images.' ;;
     *) fail "Unknown step: $1" ;;
 esac

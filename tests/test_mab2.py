@@ -1,0 +1,126 @@
+"""Synthetic checks for the local Chen port. No chart, model or network required."""
+
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import requests
+
+from clinical_sim.mab2 import (
+    FHIR,
+    BenchmarkHTTP,
+    Model,
+    calculate,
+    check,
+    episode,
+    select,
+)
+
+
+def reply(name, **args):
+    call = {
+        "id": "a",
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args)},
+    }
+    return {"choices": [{"message": {"tool_calls": [call]}}]}
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.http = BenchmarkHTTP()
+        self.model = Model(8000, "fixture")
+        self.finish = Mock()
+        self.finish.json_schema.return_value = {
+            "type": "function",
+            "name": "finish",
+            "parameters": {},
+        }
+        self.finish.input_schema.model_validate.side_effect = lambda data: (
+            SimpleNamespace(**data)
+        )
+        self.finish.side_effect = lambda inputs: inputs.value
+        self.tools = {"finish": self.finish}
+        self.task = {
+            "id": "task1_1",
+            "instruction": "Test",
+            "context": "Synthetic",
+            "sol": "private",
+        }
+        self.grade = Mock(return_value=True)
+
+    def run_case(self, *replies):
+        self.model.chat = Mock(side_effect=replies)
+        return episode(
+            self.model, "system", self.task, self.tools, self.grade, self.http
+        )
+
+    def test_serial_history_and_private_grading(self):
+        row = self.run_case(
+            reply("calculator", expression="(3+4)*2"), reply("finish", value=[14])
+        )
+        self.assertTrue(row["score"])
+        self.assertEqual(row["messages"][3]["content"], "14")
+        self.assertNotIn("private", json.dumps(row["messages"]))
+        self.assertEqual(self.grade.call_args.args[1][-1]["value"], [14])
+
+    def test_probe_exercises_continuation(self):
+        self.model.request = Mock(return_value={"data": [{"id": "fixture"}]})
+        self.model.chat = Mock(
+            side_effect=[
+                reply("calculator", expression="730+1"),
+                reply("finish", value=[731]),
+            ]
+        )
+        check(self.model, self.tools)
+        self.assertEqual(self.model.chat.call_args.args[0][-1]["content"], "731")
+
+    def test_protocol_failures_never_reach_grader(self):
+        call = reply("finish", value=[])
+        call["choices"][0]["message"]["tool_calls"] *= 2
+        self.assertFalse(self.run_case(call)["score"])
+        self.assertEqual(
+            self.run_case(*[reply("calculator", expression="1")] * 8)["status"],
+            "step_limit",
+        )
+        self.assertEqual(
+            self.run_case(reply("calculator", expression="__import__('os')"))["status"],
+            "invalid_call",
+        )
+        self.grade.assert_not_called()
+
+    def test_transport_and_grading_errors_are_unscored(self):
+        self.assertIsNone(self.run_case(TimeoutError())["score"])
+        self.grade.side_effect = ValueError
+        self.assertIsNone(self.run_case(reply("finish", value=[1]))["score"])
+
+        def swallow(*_):
+            try:
+                self.http.get("https://example.invalid/fhir/Patient")
+            except ValueError:
+                return False
+
+        self.grade.side_effect = swallow
+        self.assertIsNone(self.run_case(reply("finish", value=[1]))["score"])
+
+    @patch.object(requests.Session, "send")
+    def test_orders_never_hit_wire_and_reads_cannot_redirect(self, send):
+        result = self.http.post(
+            FHIR + "Observation", json={"resourceType": "Observation"}
+        )
+        self.assertFalse(result.json()["persisted"])
+        send.assert_not_called()
+        send.return_value.status_code = 302
+        with self.assertRaises(RuntimeError):
+            self.http.get(FHIR + "Patient")
+        self.assertFalse(send.call_args.kwargs["allow_redirects"])
+        self.assertTrue(self.http.events[-1]["failed"])
+
+    def test_family_sampling_is_nested(self):
+        tasks = [{"id": f"task{i}_{j}"} for i in range(1, 11) for j in range(2)]
+        self.assertEqual(select(tasks, 1), select(tasks, 2)[:10])
+        with self.assertRaises(ValueError):
+            select(tasks, 3)
+        with self.assertRaises(ValueError):
+            calculate("2**999999")

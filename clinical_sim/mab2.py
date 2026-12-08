@@ -1,0 +1,440 @@
+"""Serial, local Chat Completions adaptation of Chen et al. MedAgentBench v2."""
+
+import argparse
+import ast
+import hashlib
+import json
+import math
+import operator
+import os
+import subprocess
+from collections import Counter, defaultdict
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
+from pathlib import Path
+from time import monotonic
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import requests
+
+PIN = "46c93f39bd8679af35790eaaa5dd41bc067024a0"
+REMOTE = "https://github.com/ericoericochen/medagentbenchv2.git"
+FHIR = "http://localhost:8080/fhir/"
+STEPS = 8
+
+
+def checkout(path, fetch):
+    if fetch and not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        subprocess.run(
+            ["git", "-C", str(path), "fetch", "--depth=1", REMOTE, PIN], check=True
+        )
+        subprocess.run(
+            ["git", "-C", str(path), "checkout", "--detach", PIN], check=True
+        )
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(path), *args], text=True
+        ).strip()
+
+    if (
+        not path.exists()
+        or git("rev-parse", "HEAD") != PIN
+        or git("status", "--porcelain")
+    ):
+        raise RuntimeError(
+            "Need clean pinned MedAgentBenchV2 checkout. Run mab2 fetch in a fresh root."
+        )
+
+
+def select(tasks, count):
+    families = defaultdict(list)
+    for task in tasks:
+        families[int(task["id"].split("_")[0].removeprefix("task"))].append(task)
+    if set(families) != set(range(1, 11)) or any(
+        len(v) < count for v in families.values()
+    ):
+        raise ValueError("Incomplete benchmark families")
+    selected = [families[f][i] for i in range(count) for f in sorted(families)]
+    if len({t["id"] for t in selected}) != len(selected):
+        raise ValueError("Duplicate task IDs")
+    return selected
+
+
+# Never execute the upstream calculator's model-generated Python.
+CALC = {
+    "name": "calculator",
+    "description": "Numeric arithmetic with + - * / and parentheses only.",
+    "parameters": {
+        "type": "object",
+        "properties": {"expression": {"type": "string"}},
+        "required": ["expression"],
+        "additionalProperties": False,
+    },
+}
+
+
+def calculate(expression):
+    ops = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+    }
+
+    def number(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            result = node.value
+        elif isinstance(node, ast.UnaryOp) and isinstance(
+            node.op, (ast.USub, ast.UAdd)
+        ):
+            result = (-1 if isinstance(node.op, ast.USub) else 1) * number(node.operand)
+        elif isinstance(node, ast.BinOp) and type(node.op) in ops:
+            result = ops[type(node.op)](number(node.left), number(node.right))
+        else:
+            raise ValueError("Unsupported arithmetic")
+        if not math.isfinite(result):
+            raise ValueError("Nonfinite result")
+        return result
+
+    if not isinstance(expression, str) or len(expression) > 256:
+        raise ValueError("Invalid expression")
+    return number(ast.parse(expression, mode="eval").body)
+
+
+class BenchmarkHTTP(requests.Session):
+    """Dedicated transport for the pinned tools and grader. Never persist orders."""
+
+    def __init__(self):
+        super().__init__()
+        self.trust_env = False
+        self.events = []
+        self.stage = "check"
+
+    def send(self, request, **kwargs):
+        url = urlsplit(request.url)
+        event = {"method": request.method, "url": request.url, "failed": True}
+        event["stage"] = self.stage
+        self.events.append(event)
+        resource = url.path.removeprefix("/fhir/").strip("/")
+        if (
+            url.scheme != "http"
+            or url.netloc not in ("localhost:8080", "127.0.0.1:8080")
+            or not url.path.startswith("/fhir/")
+            or not resource.isalpha()
+        ):
+            raise ValueError("Unexpected benchmark endpoint")
+        if request.method == "POST" and resource in (
+            "Observation",
+            "MedicationRequest",
+            "ServiceRequest",
+        ):
+            event.update(simulated=True, body=json.loads(request.body), failed=False)
+            response = requests.Response()
+            response.status_code = 200
+            response._content = b'{"simulated":true,"persisted":false}'
+            return response
+        if request.method != "GET":
+            raise ValueError("Unexpected benchmark method")
+        kwargs.update(timeout=30, proxies={}, allow_redirects=False)
+        response = super().send(request, **kwargs)
+        if (
+            response.status_code != 200
+            or response.json().get("resourceType") != "Bundle"
+        ):
+            raise RuntimeError("Expected FHIR search Bundle")
+        event.update(failed=False, status=response.status_code)
+        # The upstream utility returns a dict only for this exact header,
+        # but both reference implementations parse the returned text.
+        if response.headers.get("Content-Type") == "application/json":
+            response.headers["Content-Type"] = "application/fhir+json"
+        return response
+
+
+class Model:
+    def __init__(self, port, name):
+        self.base = f"http://127.0.0.1:{port}/v1"
+        self.name = name
+        self.http = requests.Session()
+        self.http.trust_env = False
+        if key := os.getenv("MAB2_API_KEY"):
+            self.http.headers["Authorization"] = "Bearer " + key
+
+    def request(self, route, payload=None):
+        response = self.http.request(
+            "GET" if payload is None else "POST",
+            self.base + route,
+            json=payload,
+            allow_redirects=False,
+            timeout=180,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"Local model HTTP {response.status_code} on {route}")
+        return response.json()
+
+    def chat(self, messages, schemas):
+        return self.request(
+            "/chat/completions",
+            {
+                "model": self.name,
+                "messages": messages,
+                "tools": schemas,
+                "temperature": 0,
+                "parallel_tool_calls": False,
+                "max_tokens": 1024,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+        )
+
+
+def schemas_for(tools):
+    functions = []
+    for tool in tools.values():
+        schema = tool.json_schema().copy()
+        schema.pop("type")
+        functions.append(schema)
+    return [{"type": "function", "function": f} for f in functions + [CALC]]
+
+
+def check(model, tools):
+    names = [item["id"] for item in model.request("/models")["data"]]
+    if model.name not in names:
+        raise RuntimeError(f"Model ID mismatch. Served IDs: {names}")
+    probe = [
+        {
+            "role": "user",
+            "content": "First call calculator with 730+1. Then call finish with the result as a one-element numeric list. Do nothing else.",
+        }
+    ]
+    for expected in ("calculator", "finish"):
+        reply = model.chat(probe, schemas_for(tools))
+        calls = reply["choices"][0]["message"].get("tool_calls") or []
+        if len(calls) != 1 or calls[0]["function"]["name"] != expected:
+            raise RuntimeError(
+                f"Synthetic {expected} call failed. Check tool parsing and template."
+            )
+        args = json.loads(calls[0]["function"]["arguments"])
+        if expected == "calculator":
+            if calculate(**args) != 731:
+                raise RuntimeError("Unexpected synthetic calculation")
+            probe.extend(
+                [
+                    {"role": "assistant", "content": None, "tool_calls": calls},
+                    {"role": "tool", "tool_call_id": calls[0]["id"], "content": "731"},
+                ]
+            )
+        elif args.get("value") != [731]:
+            raise RuntimeError("Unexpected synthetic finish value")
+
+
+def adapt_prompt(prompt):
+    start = prompt.index("You have access to the following tools:")
+    end = prompt.index("ALWAYS use", start)
+    return (
+        prompt[:start] + "Use the supplied function schemas. Call one tool per turn. "
+        "Create calls record proposed actions without modifying the chart. "
+        "The calculator supports numeric + - * / and parentheses only.\n\n"
+        + prompt[end:]
+    )
+
+
+def episode(model, system, task, tools, grade, http):
+    prompt = "<instruction>\n" + task["instruction"] + "\n</instruction>\n"
+    if task.get("context"):
+        prompt += "<context>\n" + task["context"] + "\n</context>\n"
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": prompt},
+    ]
+    trace, traffic, usage = [], [], []
+    http.events = traffic
+    http.cookies.clear()
+    model.http.cookies.clear()
+    row = {
+        "id": task["id"],
+        "messages": messages,
+        "trace": trace,
+        "http": traffic,
+        "usage": usage,
+        "score": None,
+        "status": "unscored",
+        "stage": "setup",
+    }
+    try:
+        schemas = schemas_for(tools)
+        for _ in range(STEPS):
+            row["stage"] = "model"
+            started = monotonic()
+            reply = model.chat(messages, schemas)
+            choice = reply["choices"][0]
+            usage.append(
+                {
+                    "seconds": monotonic() - started,
+                    "tokens": reply.get("usage"),
+                    "stop": choice.get("finish_reason"),
+                }
+            )
+            calls = choice["message"].get("tool_calls") or []
+            messages.append({"role": "assistant", "content": None, "tool_calls": calls})
+            if len(calls) != 1:
+                row.update(status="missing_or_multiple_calls", score=False)
+                return row
+            call = calls[0]
+            name = call["function"]["name"]
+            cid = call["id"]
+            row["stage"] = "arguments"
+            try:
+                args = json.loads(call["function"]["arguments"])
+                trace.append(
+                    {
+                        "type": "tool_call",
+                        "name": name,
+                        "arguments": args,
+                        "call_id": cid,
+                    }
+                )
+                if name == "calculator":
+                    result = calculate(**args)
+                else:
+                    inputs = tools[name].input_schema.model_validate(args)
+            except (
+                KeyError,
+                ValueError,
+                TypeError,
+                ArithmeticError,
+                SyntaxError,
+            ) as exc:
+                row.update(status="invalid_call", score=False, error=type(exc).__name__)
+                return row
+            row["stage"] = "tool"
+            if name != "calculator":
+                http.stage = "tool"
+                result = tools[name](inputs)
+            trace.append({"type": "tool_output", "output": result, "call_id": cid})
+            messages.append(
+                {"role": "tool", "tool_call_id": cid, "content": str(result)}
+            )
+            if name == "finish":
+                trace.append({"type": "finish", "value": inputs.value})
+                row["stage"] = "grader"
+                http.stage = "grader"
+                row["graded_at"] = datetime.now(UTC).isoformat()
+                passed = grade(task, trace)
+                if type(passed) is not bool or any(e["failed"] for e in traffic):
+                    raise RuntimeError("Incomplete grading")
+                row.update(status="graded", score=passed)
+                return row
+        row.update(status="step_limit", score=False)
+    except Exception as exc:  # noqa: BLE001 - isolate upstream failures at the episode boundary
+        row["error"] = type(exc).__name__
+    return row
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("fetch")
+    for action in ("check", "run"):
+        sub = commands.add_parser(action)
+        sub.add_argument("--model", required=True)
+        sub.add_argument("--port", type=int, default=8000)
+        sub.add_argument("--suite", choices=("original", "new"), default="original")
+        if action == "run":
+            sub.add_argument("--per-family", type=int, choices=range(1, 31), default=1)
+    args = parser.parse_args()
+    os.umask(0o077)
+    path = args.root / "benchmarks/MedAgentBenchV2"
+    checkout(path, args.action == "fetch")
+    if args.action == "fetch":
+        print("Verified", PIN)
+        return
+    from .mab2_upstream import load
+
+    http = BenchmarkHTTP()
+    system, tasks, tools, grade = load(path, args.suite, http=http)
+    source_hash = hashlib.sha256(system.encode()).hexdigest()
+    system = adapt_prompt(system)
+    model = Model(args.port, args.model)
+    selected = select(tasks, getattr(args, "per_family", 1))
+    check(model, tools)
+    bundle = http.get(FHIR + "Patient", params={"_count": 1}).json()
+    if not bundle.get("entry"):
+        raise RuntimeError("Empty benchmark FHIR server")
+    print(
+        "Synthetic tool loop and FHIR search passed. Use only the isolated benchmark database."
+    )
+    if args.action == "check":
+        return
+    output = (
+        args.root
+        / "runs/mab2"
+        / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:8])
+    )
+    output.mkdir(parents=True, mode=0o700)
+    print(output, flush=True)
+    manifest = {
+        "protocol": "chen-v2-local-adapted-1",
+        "upstream": PIN,
+        "model": args.model,
+        "source_prompt_sha256": source_hash,
+        "prompt_sha256": hashlib.sha256(system.encode()).hexdigest(),
+        "port": args.port,
+        "suite": args.suite,
+        "steps": STEPS,
+        "memory": False,
+        "writes": "simulated",
+        "tasks": [t["id"] for t in selected],
+        "tools": schemas_for(tools),
+    }
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    counts = Counter({"pass": 0, "fail": 0, "unscored": 0})
+    without_reads = Counter()
+    families = defaultdict(Counter)
+    with (
+        (output / "episodes.jsonl").open("x") as log,
+        (output / "upstream.log").open("x") as private,
+    ):
+        for task in selected:
+            with redirect_stdout(private), redirect_stderr(private):
+                row = episode(model, system, task, tools, grade, http)
+            row["chart_reads"] = sum(
+                e["stage"] == "tool" and e["method"] == "GET" and not e["failed"]
+                for e in row["http"]
+            )
+            if row["score"] and not row["chart_reads"]:
+                without_reads[row["id"].split("_")[0]] += 1
+            print(json.dumps(row, default=str), file=log, flush=True)
+            outcome = {True: "pass", False: "fail", None: "unscored"}[row["score"]]
+            counts[outcome] += 1
+            families[row["id"].split("_")[0]][outcome] += 1
+            print(
+                row["id"],
+                outcome,
+                row["stage"],
+                row["status"],
+                row.get("error", ""),
+                flush=True,
+            )
+            if outcome == "unscored" and row["stage"] == "model":
+                break
+    counts["not_run"] = len(selected) - sum(counts.values())
+    print(dict(counts), "passes without chart reads", sum(without_reads.values()))
+    (output / "summary.json").write_text(
+        json.dumps(
+            {
+                "totals": counts,
+                "families": families,
+                "passes_without_reads": without_reads,
+            },
+            indent=2,
+        )
+    )
+    return int(bool(counts["unscored"] or counts["not_run"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
