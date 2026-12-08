@@ -54,11 +54,47 @@ def digest(obj):
     return sha256(encode(obj).encode()).hexdigest()
 
 
+PACKAGE_FILES = ("README.md", "requests.jsonl", "run.example.json", "run.py")
+
+
+def candidate_archive(repo, supplied, scratch):
+    """Expose only the four study files to the existing ZIP-based worker."""
+    if supplied is None:
+        names = (
+            "seal-id-candidate",
+            "seal-id-candidate.zip",
+            "candidate",
+            "candidate.zip",
+        )
+        matches = [repo / name for name in names if (repo / name).exists()]
+        require(
+            matches, "Place seal-id-candidate/ or seal-id-candidate.zip in the checkout"
+        )
+        require(
+            len(matches) == 1,
+            "Multiple candidate inputs found. Select one with --package",
+        )
+        supplied = matches[0]
+    source = supplied.resolve()
+    if source.is_file():
+        return source
+    if source.is_dir() and not (source / "requests.jsonl").exists():
+        nested = list(source.glob("*/requests.jsonl"))
+        if len(nested) == 1:
+            source = nested[0].parent
+    target = scratch / "candidate.zip"
+    with zipfile.ZipFile(target, "x") as archive:
+        for name in PACKAGE_FILES:
+            item = source / name
+            require(item.is_file() and not item.is_symlink(), f"Expected file {item}")
+            archive.write(item, name)
+    return target
+
+
 def load(path):
     with zipfile.ZipFile(path) as archive:
         require(
-            sorted(archive.namelist())
-            == ["README.md", "requests.jsonl", "run.example.json", "run.py"],
+            sorted(archive.namelist()) == list(PACKAGE_FILES),
             "Unexpected package contents",
         )
         require(

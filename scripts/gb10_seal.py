@@ -6,11 +6,12 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 
 from gb10_server import checkpoint, docker, owned
-from seal_candidate import MODELS, load, require, verify
+from seal_candidate import MODELS, candidate_archive, load, require, verify
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -112,12 +113,19 @@ def main():
         help="Only after confirming the interrupted request returned no completion",
     )
     args = parser.parse_args()
+    with tempfile.TemporaryDirectory(
+        dir=args.root.resolve() / ".gb10", prefix="seal-"
+    ) as tmp:
+        package = None
+        if not args.download_only:
+            package = candidate_archive(REPO, args.package, Path(tmp))
+        execute(args, package)
+
+
+def execute(args, package):
     root = args.root.resolve()
     state = root / ".gb10"
     sizes = list(MODELS) if args.size == "both" else [args.size]
-    package = (args.package or REPO / "seal-id-candidate.zip").resolve()
-    if args.package is None and not package.exists():
-        package = REPO / "candidate.zip"
     if not args.download_only:
         rows = load(package)
         print("Verified 103 candidate requests", flush=True)

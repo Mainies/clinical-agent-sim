@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -24,6 +25,33 @@ def fixture(n):
         }
         for i in range(n)
     ]
+
+
+class PackageTests(unittest.TestCase):
+    def test_extracted_input_preserves_bytes_and_excludes_other_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            folder = repo / "seal-id-candidate"
+            folder.mkdir()
+            for name in runner.PACKAGE_FILES:
+                (folder / name).write_bytes(b"original\r\n")
+            (folder / "unrelated").touch()
+            path = runner.candidate_archive(repo, None, repo)
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(archive.namelist(), list(runner.PACKAGE_FILES))
+                self.assertEqual(archive.read("requests.jsonl"), b"original\r\n")
+            with self.assertRaisesRegex(ValueError, "Multiple"):
+                runner.candidate_archive(repo, None, repo)
+            self.assertEqual(runner.candidate_archive(repo, path, repo), path.resolve())
+
+    def test_missing_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "Place seal-id"):
+                runner.candidate_archive(repo, None, repo)
+            (repo / "seal-id-candidate").mkdir()
+            with self.assertRaisesRegex(ValueError, "Expected file"):
+                runner.candidate_archive(repo, None, repo)
 
 
 class TemplateTests(unittest.TestCase):

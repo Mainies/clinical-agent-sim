@@ -4,7 +4,7 @@ This is a separate, text-only experiment. No FHIR, agent harness, tools, retriev
 
 ## Transfer and launch
 
-Transfer only the approved candidate ZIP over the study's private transfer mechanism. Place it at `clinical-agent-sim/seal-id-candidate.zip` on the GB10, or specify its absolute path. Never add it to Git. The loader verifies the frozen requests file, all 103 identifiers and the canonical request hashes. The runner never executes code in the ZIP.
+Privately copy the extracted folder to `clinical-agent-sim/seal-id-candidate/` on the GB10, or place the original `seal-id-candidate.zip` in the checkout. Keep both out of Git. For a folder, the launcher temporarily packages only `requests.jsonl`, `README.md`, `run.example.json` and `run.py`. If both inputs exist, select one with `--package`. The loader verifies the frozen requests file, all 103 identifiers and the canonical request hashes. The runner never executes code in the ZIP.
 
 From the checkout on the GB10 run
 
@@ -14,7 +14,7 @@ git pull --ff-only
 bash scripts/gb10.sh seal
 ```
 
-The launcher prints a private log command. Follow it to confirm startup. It uses the existing Hugging Face login to fetch the gated E4B weights if needed. The larger checkpoint is the already pinned 26B A4B installation. If E4B access is unavailable, obtain access to google/medgemma-2-E4B-it or use `--size 26b` separately. Use `--package /absolute/path/candidate.zip` for another input location.
+The launcher prints a private log command. Follow it to confirm startup. It uses the existing Hugging Face login to fetch the gated E4B weights if needed. The larger checkpoint is the already pinned 26B A4B installation. If E4B access is unavailable, obtain access to google/medgemma-2-E4B-it or use `--size 26b` separately. Use `--package /absolute/path/candidate.zip` for another input location. This flag also accepts a directory.
 
 The worker waits on the same GPU lock as the current managed budget sweep. Check the log if a different job owns the GPU. Only the managed sweep participates in this lock. Both tokenisation checks run before generation. Once those pass the launcher stops the project-managed model service to free GPU memory. FHIR remains untouched. After completion, restore serving if needed with `MEDGEMMA_CONTEXT=131072 bash scripts/gb10.sh serve`.
 
