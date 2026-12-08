@@ -80,8 +80,12 @@ bootstrap() {
 image() {
     local name=$1 tag=$2
     set -- "$tag"
-    if [[ "$name" == stanford && -n "${STANFORD_PLATFORM:-}" ]]; then
-        set -- --platform "$STANFORD_PLATFORM" "$@"
+    if [[ "$name" == stanford ]]; then
+        if [[ -n "${STANFORD_PLATFORM:-}" ]]; then
+            set -- --platform "$STANFORD_PLATFORM" "$@"
+        elif [[ "$tag" == jyxsu6/medagentbench:latest ]]; then
+            set -- --platform linux/amd64 "$@"
+        fi
     fi
     if [[ ! -s "$state/$name.image" ]]; then
         docker pull "$@" || return 1
@@ -169,11 +173,7 @@ case "${1:-help}" in
         need docker
         mkdir -p "$state"
         image stanford "${STANFORD_IMAGE:-jyxsu6/medagentbench:latest}"
-        set -- --rm -p 127.0.0.1:8080:8080 "$(cat "$state/stanford.image")"
-        if [[ -n "${STANFORD_PLATFORM:-}" ]]; then
-            set -- --platform "$STANFORD_PLATFORM" "$@"
-        fi
-        exec docker run "$@" ;;
+        exec python3 "$repo/scripts/gb10_fhir.py" "$(cat "$state/stanford.image")" ;;
     worker)
         [[ -s "$med/src/server/tasks/medagentbench/refsol.py" ]] || fail 'Install Stanford refsol.py first'
         cd "$med"

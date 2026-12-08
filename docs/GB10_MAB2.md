@@ -46,13 +46,29 @@ reuse that ID. Wait for FHIR to answer before starting the pilot.
 bash scripts/gb10.sh fhir
 ```
 
-**ARM compatibility is unverified.** The upstream script requests linux/amd64.
-If Docker cannot run the image natively, use a compatible build with the same
-benchmark data (`STANFORD_IMAGE` before the first pull), or run the service on
-an approved x86 host and forward its port to loopback. If the GB10 already has
-amd64 emulation, try `STANFORD_PLATFORM=linux/amd64 bash scripts/gb10.sh fhir`.
-That flag does not install emulation. The chart must be reachable at
-`http://localhost:8080/fhir/`. Stop the disposable container with Ctrl-C.
+Wait for **FHIR ready**. The launcher checks a populated patient search
+on loopback, retries during startup and prints recent container logs on
+failure. Keep logs local. Ctrl-C stops only the chart created by this launch.
+If port 8080 is already occupied, stop the previous benchmark terminal first.
+
+The default Stanford image uses linux/amd64. The launcher selects the
+platform and applies the [authors’ JVM settings](https://github.com/ericoericochen/medagentbenchv2/blob/46c93f39bd8679af35790eaaa5dd41bc067024a0/bin/run_emr.sh).
+Override them with STANFORD_JAVA_OPTIONS if needed. ARM execution depends
+on Docker's emulator. The launcher checks whether the image shell can run.
+
+If Docker reports an **exec format error**, an administrator can enable
+AMD64 emulation using the [Docker QEMU instructions](https://docs.docker.com/build/building/multi-platform/#install-qemu-manually).
+The following optional command runs a privileged installer and changes host
+binary format registration. Use it only if permitted on this machine.
+
+```bash
+docker run --privileged --rm tonistiigi/binfmt --install amd64
+bash scripts/gb10.sh fhir
+```
+
+Alternatively use an approved compatible image with the same benchmark
+snapshot in a fresh GB10_ROOT and set STANFORD_IMAGE before the first pull.
+The launcher never installs host emulation automatically.
 
 ## Check the model and run
 
