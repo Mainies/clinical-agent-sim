@@ -11,10 +11,13 @@ FILES = [
     'requirements.lock.txt', 'config/compact.json', 'config/context-pilot.json', 'config/shared-views.json', 'scripts/gb10.sh',
     'scripts/gb10_fhir.py', 'scripts/gb10_server.py', 'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
     'docs/GB10_MAB2.md', 'docs/MEDAGENTBENCH_V2_REVIEW.md',
+    'clinical_sim/static/benchmark_reader.html', 'clinical_sim/static/mab2_reader.js',
+    'clinical_sim/static/review_notes.js', 'clinical_sim/static/markdown-it.min.js',
+    'clinical_sim/static/markdown-it.LICENSE', 'tests/test_mab2_reader.py',
     'tests/test_gb10_fhir.py', 'tests/test_benchmarks.py', 'tests/test_mab2.py', 'tests/test_mab2_upstream.py',
 ] + ['clinical_sim/' + module + '.py' for module in (
     '__init__ agent api_smoke convert benchmarks capabilities consult events evidence fhir_access gemma_output graph_runner '
-    'harness mab2 mab2_compare mab2_mcp mab2_report mab2_trace mab2_upstream mcp_client mcp_server medgemma navigation navigation_script provenance rendering snapshot trace_review working_memory clinical_time clinical_views view_access review_access chart_operations'
+    'harness mab2 mab2_compare mab2_mcp mab2_report mab2_reader offline_reader mab2_trace mab2_upstream mcp_client mcp_server medgemma navigation navigation_script provenance rendering snapshot trace_review working_memory clinical_time clinical_views view_access review_access chart_operations'
 ).split()]
 
 HEADER = r"""#!/usr/bin/env bash

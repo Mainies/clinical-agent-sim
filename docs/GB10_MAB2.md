@@ -212,3 +212,19 @@ call ID. Schema checks are retrospective and cannot establish whether a
 rejected action would have succeeded. Older runs retained structured calls
 and stop metadata but discarded ordinary assistant text. No grader requests
 or private answer keys are displayed.
+
+## Inspect saved runs in the browser
+
+From the GB10 checkout on the authorised desktop, run
+
+```sh
+bash scripts/gb10.sh mab2 review --open
+```
+
+This reads the latest saved single run or comparison under `$GB10_ROOT/runs/mab2` using the existing mab2 Python environment. Docker, FHIR and the model can stay stopped. Omit `--open` to print the local file address. To select a particular comparison, append `--run /absolute/path/to/comparison`. Point at its parent comparison directory to see all arms together, or at a single arm for that arm alone.
+
+The reader starts on a disagreement when available. Inspect the submitted finish value, proposed arguments, saved schema checks, repeated proposals and matching tool replies. A rejected batch has no executed calls. A step limit alone does not establish a loop. The grader outcome is recorded separately from reviewer judgements. Unscored episodes and missing episodes stay distinct. The logs cannot recover discarded free text, hidden reference answers or the grader's reasoning.
+
+The renderer uses deterministic formatting and schema checks. It makes no model calls and adds no generated interpretation. Original prompts, model proposals and returned chart content may appear verbatim. Only the reviewer writes notes.
+
+Each invocation creates a fresh private HTML snapshot alongside the logs. Regenerate it after additional episodes finish. Large comparisons can take substantial browser memory. Open the file on the authorised machine and keep exported review notes there. No viewer server is needed. The GitHub checkout contains the reader code only. The separate [MIMIC reader](BENCHMARK_READER.md) uses locally prepared MIMIC releases.

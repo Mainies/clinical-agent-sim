@@ -111,7 +111,7 @@ def render(row, arm, schemas, full):
             print(indent(text, "        "))
 
 
-def show(args):
+def saved_paths(args):
     root = args.root / "runs/mab2"
     directory = args.run
     if directory is None:
@@ -129,6 +129,11 @@ def show(args):
         if any((directory / arm).is_dir() for arm in ARMS)
         else [directory]
     )
+    return directory, paths
+
+
+def show(args):
+    directory, paths = saved_paths(args)
     print("Local trace contains chart values. Keep it on this machine.")
     print("Run", directory)
     # Index byte offsets so a full comparison never needs to fit in memory.

@@ -346,6 +346,9 @@ def main():
     mab2_trace.options(
         commands.add_parser("trace", help="Read local model calls and chart results")
     )
+    reader = commands.add_parser("review", help="Build a private browser review of saved episodes")
+    reader.add_argument("--run", type=Path, help="Single run or comparison directory (default latest)")
+    reader.add_argument("--open", action="store_true", help="Open in the local desktop browser")
     commands.add_parser("fetch")
     review = commands.add_parser(
         "report", help="Inspect the latest saved run or a run directory offline"
@@ -359,6 +362,9 @@ def main():
         if action in ("run", "compare"):
             sub.add_argument("--per-family", type=int, choices=range(1, 31), default=1)
     args = parser.parse_args()
+    if args.action == "review":
+        from .mab2_reader import build
+        return build(args)
     if args.action == "trace":
         return mab2_trace.show(args)
     if args.action == "report":

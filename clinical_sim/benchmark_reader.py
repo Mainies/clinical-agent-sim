@@ -7,7 +7,7 @@ from pathlib import Path
 from .provenance import contains_opening
 from .view_eval import candidates, read, sha
 
-STATIC = Path(__file__).parent / 'static'
+from .offline_reader import html
 
 
 def pinned(path, digest):
@@ -16,7 +16,7 @@ def pinned(path, digest):
     return read(path)
 
 
-def trace(folder, report, item, snapshot, release, annotation=None):
+def trace(folder, report, item, snapshot, release):
     path = folder / report['run'] / 'trace.jsonl'
     digest = sha(path)
     events = [json.loads(line) for line in path.read_text().splitlines()]
@@ -30,8 +30,6 @@ def trace(folder, report, item, snapshot, release, annotation=None):
     manual = report.get('manual_review', {})
     if manual and manual['trace_sha256'] != digest:
         raise ValueError('Changed reviewed trace')
-    if annotation and (annotation['trace_sha256'] != digest or annotation['item'] != item['id']):
-        raise ValueError('Threshold annotation belongs to another trace')
     steps, opening, last = {}, [], []
     openings, seen, represented = set(), set(), {}
     for e in events:
@@ -67,7 +65,7 @@ def trace(folder, report, item, snapshot, release, annotation=None):
     return dict(seen=sorted(inventory), model=start['model']['model'], run=report['run'], digest=digest, opening=opening,
                 status=result['status'], stop=result['stop_reason'], answer=result.get('answer'),
                 steps=list(steps.values()), last=last, evidence=report.get('evidence'),
-                navigation=report.get('navigation_verified'), annotation=annotation)
+                navigation=report.get('navigation_verified'))
 
 
 def suite(folder, runs):
@@ -78,15 +76,14 @@ def suite(folder, runs):
     def item(key):
         q = items[key]
         snap = manifest['snapshots'][q['chart']]
-        row = dict(**q, reference=refs[key], bundle=snap['bundle_sha256'], arms={})
+        reference = {field: refs[key][field] for field in ('inventory','anchors','source_fields','checks')}
+        row = dict(**q, reference=reference, bundle=snap['bundle_sha256'], arms={})
         rows.append(row)
         return row, snap
 
     if (runs / 'pairs.json').exists():
         if read(runs / 'plan.json')['manifest_sha256'] != release:
             raise ValueError('Paired plan belongs to a different release')
-        notes = runs / 'threshold-review.json'
-        annotations = {r['run']: r for r in read(notes)['rows']} if notes.exists() else {}
         for pair in read(runs / 'pairs.json'):
             row, snap = item(pair['item'])
             row.update(repeat=pair['repeat'], comparable=pair['comparable'])
@@ -96,7 +93,7 @@ def suite(folder, runs):
                 report = read(runs / cell['run'] / 'review.json')
                 if report['run'] != cell['run']:
                     raise ValueError('Paired run mismatch')
-                arm = trace(runs, report, row, snap, release, annotations.get(cell['run']))
+                arm = trace(runs, report, row, snap, release)
                 arm['metrics'] = {k: cell[k] for k in ('http','input_tokens','output_tokens','tool_errors','view_attempts')}
                 row['arms'][name] = arm
         return dict(kind='paired', release=release, rows=rows)
@@ -119,15 +116,6 @@ def suite(folder, runs):
         raise ValueError('Navigation report does not cover the release exactly once')
     return dict(kind='navigation', release=release, rows=rows,
                 validation={k:v for k,v in validation.items() if k!='cases'})
-
-
-def html(suites):
-    data = json.dumps(suites, ensure_ascii=True, separators=(',', ':')).replace('<', r'\u003c')
-    template = (STATIC / 'benchmark_reader.html').read_text()
-    return (template.replace('/*LICENSE*/', '/*'+(STATIC / 'markdown-it.LICENSE').read_text()+'*/')
-            .replace('/*MARKDOWN*/', (STATIC / 'markdown-it.min.js').read_text())
-            .replace('/*READER*/', (STATIC / 'benchmark_reader.js').read_text())
-            .replace('/*DATA*/', data))
 
 
 def main():

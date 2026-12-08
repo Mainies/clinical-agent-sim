@@ -20,6 +20,7 @@ table{border-collapse:collapse;font-size:14px;width:100%;text-align:left}td,th{p
 th{background:#edf3f4}tr.target{background:#f0faf6}.scroll{overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:380px;overflow:auto;padding:10px;background:#f0f4f5;font-size:13px}
 details+details{border-top:1px solid #e0e6e7}.answer{max-height:620px;overflow:auto;padding-right:8px}.answer h1,.answer h2{font-size:17px}
 textarea{width:100%;min-height:85px}label{display:block;margin:6px 0}#notice{font-size:13px}.line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.line strong{margin-right:auto}
+@media(min-width:1250px){.grid.comparison{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:780px){.layout{display:block}aside{height:auto;position:static}#list{max-height:180px;overflow:auto}}
 @media print{aside,header button,#notice,.line button{display:none}.layout,.grid{display:block}.answer,pre,.scroll{overflow:visible;max-height:none}body{background:white}}
 </style></head><body>
@@ -28,7 +29,7 @@ textarea{width:100%;min-height:85px}label{display:block;margin:6px 0}#notice{fon
 <div class="layout"><aside>
 <label>Evaluation<select id="suite"></select></label>
 <label>Task<select id="task"><option value="">All tasks</option></select></label>
-<label>Show<select id="filter"><option value="">All questions</option><option value="flag">Recorded errors</option><option value="empty">Empty inventories</option><option value="positive">With target evidence</option><option value="unreviewed">Awaiting my review</option></select></label>
+<label>Show<select id="filter"><option value="">All questions</option><option value="flag">Run or navigation failure</option><option value="empty">Empty inventories</option><option value="positive">With target evidence</option><option value="unreviewed">Awaiting my review</option></select></label>
 <label>Find a chart or question<input id="find" type="search"></label>
 <p id="count" class="small"></p><nav id="list" aria-label="Questions"></nav></aside>
 <main id="main"></main></div>
