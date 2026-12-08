@@ -18,6 +18,8 @@ from uuid import uuid4
 
 import requests
 
+from .mab2_budget import continuation, reasoning, verify_history
+
 PIN = "46c93f39bd8679af35790eaaa5dd41bc067024a0"
 REMOTE = "https://github.com/ericoericochen/medagentbenchv2.git"
 FHIR = "http://localhost:8080/fhir/"
@@ -162,6 +164,9 @@ class Model:
     def __init__(self, port, name):
         self.base = f"http://127.0.0.1:{port}/v1"
         self.name = name
+        self.thinking = False
+        self.history_field = "reasoning"
+        self.timeout = 180
         self.max_tokens = 1024
         self.served_context = None
         self.http = requests.Session()
@@ -175,7 +180,7 @@ class Model:
             self.base + route,
             json=payload,
             allow_redirects=False,
-            timeout=180,
+            timeout=self.timeout if payload is not None else 30,
         )
         if response.status_code != 200:
             if response.status_code == 400 and any(
@@ -193,19 +198,13 @@ class Model:
             raise RuntimeError("Configured model is not uniquely advertised")
         return matches[0].get("max_model_len")
 
+    def payload(self, messages, schemas):
+        return dict(model=self.name, messages=messages, tools=schemas, temperature=0,
+                    parallel_tool_calls=False, max_tokens=self.max_tokens,
+                    chat_template_kwargs={"enable_thinking": self.thinking})
+
     def chat(self, messages, schemas):
-        return self.request(
-            "/chat/completions",
-            {
-                "model": self.name,
-                "messages": messages,
-                "tools": schemas,
-                "temperature": 0,
-                "parallel_tool_calls": False,
-                "max_tokens": self.max_tokens,
-                "chat_template_kwargs": {"enable_thinking": False},
-            },
-        )
+        return self.request("/chat/completions", self.payload(messages, schemas))
 
 
 def schemas_for(tools):
@@ -217,7 +216,7 @@ def schemas_for(tools):
     return [{"type": "function", "function": f} for f in functions + [CALC]]
 
 
-def check(model, tools):
+def check(model, tools, schemas=None):
     names = [item["id"] for item in model.request("/models")["data"]]
     if model.name not in names:
         raise RuntimeError(f"Model ID mismatch. Served IDs: {names}")
@@ -227,8 +226,12 @@ def check(model, tools):
             "content": "First call calculator with 730+1. Then call finish with the result as a one-element numeric list. Do nothing else.",
         }
     ]
+    schemas = schemas or schemas_for(tools)
+    observed = False
     for expected in ("calculator", "finish"):
-        reply = model.chat(probe, schemas_for(tools))
+        reply = model.chat(probe, schemas)
+        message = reply["choices"][0]["message"]
+        observed |= bool(reasoning(message))
         calls = reply["choices"][0]["message"].get("tool_calls") or []
         if len(calls) != 1 or calls[0]["function"]["name"] != expected:
             raise RuntimeError(
@@ -240,12 +243,18 @@ def check(model, tools):
                 raise RuntimeError("Unexpected synthetic calculation")
             probe.extend(
                 [
-                    {"role": "assistant", "content": None, "tool_calls": calls},
+                    continuation(model, message),
                     {"role": "tool", "tool_call_id": calls[0]["id"], "content": "731"},
                 ]
             )
+            if model.thinking:
+                verify_history(model, probe, schemas)
+                probe[-2] = continuation(model, message)
         elif args.get("value") != [731]:
             raise RuntimeError("Unexpected synthetic finish value")
+    if model.thinking and not observed:
+        raise RuntimeError("Neither synthetic tool turn returned a reasoning field with thinking enabled. "
+                           "Check the served template and reasoning parser before comparing budgets.")
 
 
 def adapt_prompt(prompt):
@@ -269,6 +278,7 @@ def episode(model, system, task, tools, grade, http, transport=None):
         {"role": "system", "content": system},
         {"role": "user", "content": prompt},
     ]
+    history = list(messages)
     trace, traffic, usage = [], [], []
     http.events = traffic
     http.cookies.clear()
@@ -288,16 +298,18 @@ def episode(model, system, task, tools, grade, http, transport=None):
         for _ in range(STEPS):
             row["stage"] = "model"
             started = monotonic()
-            reply = model.chat(messages, schemas)
+            reply = model.chat(history, schemas)
             choice = reply["choices"][0]
             usage.append(
                 {
                     "seconds": monotonic() - started,
                     "tokens": reply.get("usage"),
                     "stop": choice.get("finish_reason"),
+                    "reasoning_present": bool(reasoning(choice["message"])),
                 }
             )
             calls = choice["message"].get("tool_calls") or []
+            history.append(continuation(model, choice["message"]))
             messages.append({"role": "assistant", "content": None, "tool_calls": calls})
             if len(calls) != 1:
                 row.update(status="missing_or_multiple_calls", score=False)
@@ -339,6 +351,7 @@ def episode(model, system, task, tools, grade, http, transport=None):
             messages.append(
                 {"role": "tool", "tool_call_id": cid, "content": str(result)}
             )
+            history.append(messages[-1])
             if name == "finish":
                 trace.append({"type": "finish", "value": result})
                 row["stage"] = "grader"
@@ -373,6 +386,8 @@ def main():
     )
     review.add_argument("directory", nargs="?", type=Path)
     sweep = commands.add_parser("sweep", help="Five matched context, generation and prompt conditions")
+    sweep.add_argument("--budget", action="store_true", help="Matched 64K/128K thinking and generation sweep")
+    sweep.add_argument("--resume", type=Path, help="Continue a matching budget sweep directory")
     sweep.add_argument("--model", default="google/medgemma-2-26B-A4B-it")
     sweep.add_argument("--port", type=int, default=8000)
     sweep.add_argument("--suite", choices=("original", "new"), default="original")
@@ -432,6 +447,29 @@ def main():
     return status
 
 
+def saved_episodes(path, ids):
+    """Accept only an ordered prefix. Archive an interrupted final write before retrying."""
+    if not path.exists():
+        return 0
+    count = 0
+    with path.open("rb+") as stream:
+        while True:
+            offset = stream.tell()
+            line = stream.readline()
+            if not line:
+                break
+            if not line.endswith(b"\n"):
+                backup = path.with_name(f"interrupted-{uuid4().hex}.private.bin")
+                with backup.open("xb") as out:
+                    out.write(line)
+                stream.truncate(offset)
+                break
+            if count >= len(ids) or json.loads(line)["id"] != ids[count]:
+                raise ValueError("Saved episodes do not match scheduled task order")
+            count += 1
+    return count
+
+
 def run_arm(
     args,
     model,
@@ -447,6 +485,7 @@ def run_arm(
     parent=None,
     cell=None,
     prompt_version="original",
+    resume=False,
 ):
     output = (
         parent / (cell or arm)
@@ -457,7 +496,7 @@ def run_arm(
             / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:8])
         )
     )
-    output.mkdir(parents=True, mode=0o700)
+    output.mkdir(parents=True, mode=0o700, exist_ok=resume)
     print(output, flush=True)
     manifest = {
         "protocol": "chen-v2-local-adapted-1",
@@ -474,7 +513,9 @@ def run_arm(
         "cell": cell,
         "context_limit": model.served_context,
         "max_tokens": model.max_tokens,
-        "thinking": False,
+        "thinking": model.thinking,
+        "history_field": model.history_field if model.thinking else None,
+        "request_timeout_seconds": model.timeout,
         "temperature": 0,
         "parallel_tool_calls": False,
         "writes": "simulated",
@@ -482,27 +523,46 @@ def run_arm(
         "arm": arm,
         "tools": transport[0] if transport else schemas_for(tools),
     }
-    (output / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    pin = output / "manifest.json"
+    if resume and pin.exists():
+        if json.loads(pin.read_text()) != json.loads(json.dumps(manifest)):
+            raise ValueError("Saved condition differs from the requested run")
+    else:
+        with pin.open("x") as stream:
+            json.dump(manifest, stream, indent=2)
     counts = Counter({"pass": 0, "fail": 0, "unscored": 0})
     without_reads = Counter()
     families = defaultdict(Counter)
+
+    def account(row):
+        family = row["id"].split("_")[0]
+        if row["score"] and not row["chart_reads"]:
+            without_reads[family] += 1
+        outcome = {True: "pass", False: "fail", None: "unscored"}[row["score"]]
+        counts[outcome] += 1
+        families[family][outcome] += 1
+        return outcome
+
+    path = output / "episodes.jsonl"
+    previous = saved_episodes(path, manifest["tasks"]) if resume else 0
+    if previous:
+        with path.open() as stream:
+            for line in stream:
+                account(json.loads(line))
+    mode = "a" if resume else "x"
     with (
-        (output / "episodes.jsonl").open("x") as log,
-        (output / "upstream.log").open("x") as private,
+        path.open(mode) as log,
+        (output / "upstream.log").open(mode) as private,
     ):
-        for task in selected:
+        for task in selected[previous:]:
             with redirect_stdout(private), redirect_stderr(private):
                 row = episode(model, system, task, tools, grade, http, transport)
             row["chart_reads"] = sum(
                 e["stage"] == "tool" and e["method"] == "GET" and not e["failed"]
                 for e in row["http"]
             )
-            if row["score"] and not row["chart_reads"]:
-                without_reads[row["id"].split("_")[0]] += 1
             print(json.dumps(row, default=str), file=log, flush=True)
-            outcome = {True: "pass", False: "fail", None: "unscored"}[row["score"]]
-            counts[outcome] += 1
-            families[row["id"].split("_")[0]][outcome] += 1
+            outcome = account(row)
             print(
                 row["id"],
                 outcome,

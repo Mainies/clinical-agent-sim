@@ -17,7 +17,7 @@ const results = r => Object.values(r.arms);
 const repeated = a => a.turns.some(t=>t.calls.some(c=>c.repeat));
 const patient = a => a.patientFlags.length>0;
 const limited = a => a.turns.some(t=>t.usage.stop==='length');
-const settings = m => [m.interface,m.prompt,m.context&&m.context+' context',m.output&&m.output+' output'].filter(Boolean).map(esc).join(' · ');
+const settings = m => [m.interface,m.prompt,m.thinking==null?'':m.thinking?'thinking on':'thinking off',m.context&&m.context+' context',m.output&&m.output+' output'].filter(Boolean).map(esc).join(' · ');
 const differing = r => new Set(results(r).map(a=>a.score)).size>1;
 const options = values => values.map(v=>'<option>'+esc(v)+'</option>').join('');
 $('suite').innerHTML='<option>MedAgentBench v2</option>';
@@ -31,6 +31,15 @@ function contrasts(){
   [v.paired,v.gained||0,v.lost||0,v.excluded,v.delta_percentage_points].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>');
  return detail('Paired task changes','<table><tr><th>Change</th><th>Conditions</th><th>Paired</th><th>Gained</th><th>Lost</th><th>Excluded</th><th>Δ points</th></tr>'+lines.join('')+'</table>');
 }
+function usageTable(){
+ const lines=Object.entries(suite().manifests).map(([n,m])=>{
+  const u=m.usage;
+  const cell=(v,key)=>'<td>'+esc(v[key])+'<small>'+v.known+' of '+u.episodes+' recorded</small></td>';
+  return '<tr><td>'+arms[n]+'</td>'+cell(u.generated,'median')+cell(u.seconds,'median')+
+    cell(u.peak,'maximum')+'<td>'+u.with_reasoning+'</td></tr>';
+ });
+ return detail('Token use and model latency','<table><tr><th>Condition</th><th>Median output per task</th><th>Median model seconds per task</th><th>Largest input</th><th>Tasks with recorded reasoning field</th></tr>'+lines.join('')+'</table><p>Includes failed attempts with returned usage. Timing sums returned model calls. Earlier logs may lack reasoning markers. Missing token counts remain unknown.</p>',true);
+}
 function totals(){
  const lines=Object.keys(suite().manifests).map(n=>{
   const a=suite().rows.map(r=>r.arms[n]).filter(Boolean);
@@ -40,7 +49,7 @@ function totals(){
  });
  return '<section><h2>Recorded results</h2><table><tr><th>Interface</th><th>Pass</th><th>Fail</th><th>Unscored</th><th>With repeats</th><th>Patient flags</th><th>Length stops</th></tr>'+
   lines.join('')+'</table><p>Failures include rejected calls and exhausted steps. Repeats count tasks with identical proposed arguments. Patient flags identify repeated, empty, ambiguous or unreadable lookups and changes or mismatches in proposed references. They cannot establish patient identity. Length stops count tasks with a recorded length stop. Missing episodes are excluded.</p>'+
-  contrasts()+suite().warnings.map(w=>'<p class="flag">'+esc(w)+'</p>').join('')+
+  usageTable()+contrasts()+suite().warnings.map(w=>'<p class="flag">'+esc(w)+'</p>').join('')+
   detail('How to interpret the trace','<p>The local adaptation accepts one call per turn. A rejected batch executes none of its calls. Orders are simulated. A matching reply shows what the tool returned. The recorded score comes from the original run. The reader never reruns the grader. These logs omit private reference answers and unstructured assistant text.</p>')+'</section>';
 }
 function turn(t,arm){
@@ -73,7 +82,7 @@ function panel(n,a){
   (a.error?'<p>'+'Recorded error · '+esc(a.error)+'</p>':'')+
   (a.answer.length?'<h3>Recorded finish value</h3>'+a.answer.map(raw).join(''):'<p>No recorded finish submission.</p>')+
   detail('System prompt',a.system.map(raw).join(''))+a.turns.map(t=>turn(t,n)).join('')+
-  detail('Run provenance',raw({suite:meta.suite,stepLimit:meta.steps,upstream:meta.upstream,promptHash:meta.prompt_hash,manifest:meta.digest,episode:a.digest,status:a.status}))+'</article>';
+  detail('Run provenance',raw({suite:meta.suite,stepLimit:meta.steps,upstream:meta.upstream,thinking:meta.thinking,historyField:meta.history_field,promptHash:meta.prompt_hash,manifest:meta.digest,episode:a.digest,status:a.status}))+'</article>';
 }
 function show(r){
  current=r;

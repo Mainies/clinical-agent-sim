@@ -161,6 +161,11 @@ class UpstreamIntegration(unittest.TestCase):
                 }
                 call = {"id": "fixture", "type": "function", "function": fn}
                 body = {"choices": [{"message": {"tool_calls": [call]}}]}
+                payload = json.loads(request.body)
+                if payload["chat_template_kwargs"]["enable_thinking"]:
+                    body["choices"][0]["message"]["reasoning"] = "synthetic-private-marker"
+                body["usage"] = dict(prompt_tokens=100+sum(len(m.get("reasoning","")) for m in messages),
+                                     completion_tokens=17)
             else:
                 self.assertEqual(request.method, "GET")
                 patient = {
@@ -279,6 +284,42 @@ class UpstreamIntegration(unittest.TestCase):
             self.assertNotIn("private-answer",json.dumps(data))
             contrasts = json.loads((parent/"contrasts.json").read_text())
             self.assertTrue(all(v["paired"]==10 for v in contrasts.values()))
+
+            from clinical_sim.mab2_budget import BUDGETS
+            def budget(*extra):
+                argv = ["mab2","--root",tmp,"sweep","--manage-server","--budget",*extra]
+                with (
+                    patch("sys.argv",argv),
+                    patch.object(Path,"read_text",substitute),
+                    patch.object(requests.adapters.HTTPAdapter,"send",side_effect=wire),
+                    patch("clinical_sim.mab2_sweep.subprocess",SimpleNamespace(run=restart)),
+                    redirect_stdout(None),
+                ):
+                    self.assertEqual(mab2.main(),0)
+
+            payloads.clear()
+            budget()
+            directory, = [p.parent for p in (root/"runs/mab2").glob("*/sweep.json") if p.parent!=parent]
+            self.assertEqual(len(payloads),80)
+            for i,(label,limit,cap,thinking) in enumerate(BUDGETS):
+                path = directory/label
+                manifest = json.loads((path/"manifest.json").read_text())
+                self.assertEqual((manifest["context_limit"],manifest["max_tokens"],manifest["thinking"]),
+                                 (limit,cap,thinking))
+                self.assertNotIn("synthetic-private-marker",(path/"episodes.jsonl").read_text())
+                for payload in payloads[i*10:i*10+10]:
+                    self.assertEqual(payload["chat_template_kwargs"]["enable_thinking"],thinking)
+                    self.assertEqual(payload["max_tokens"],cap)
+                    self.assertEqual(payload["messages"][0]["content"],SERIAL)
+            data = collect([directory/c[0] for c in BUDGETS])
+            self.assertTrue(all(len(r["arms"])==8 for r in data["rows"]))
+            log = directory/"think2/episodes.jsonl"
+            log.write_bytes(b"".join(log.read_bytes().splitlines(keepends=True)[:7])+b'{"partial":')
+            payloads.clear()
+            budget("--resume",str(directory))
+            self.assertEqual(len(payloads),3)
+            self.assertEqual(len(log.read_text().splitlines()),10)
+            self.assertEqual(context,131072)
 
     def test_mcp_search_equivalence_and_bad_nested_argument(self):
         from clinical_sim.mab2 import calculate, schemas_for

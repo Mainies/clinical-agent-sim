@@ -108,8 +108,8 @@ def report(root, directory, checkout, pin):
             raise SystemExit("No saved MedAgentBench v2 runs found.")
         directory = runs[-1]
     if (directory / "sweep.json").exists():
-        from .mab2_sweep import CELLS
-        for label, *_ in CELLS:
+        from .mab2_sweep import labels
+        for label in labels():
             if (directory / label / "episodes.jsonl").exists():
                 print("Condition", label)
                 report(root, directory / label, checkout, pin)

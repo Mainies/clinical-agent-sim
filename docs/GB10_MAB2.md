@@ -259,3 +259,36 @@ The runner sends the full current episode history, including tool replies, on ea
 In the viewer choose **Patient lookup flags**. Inspect the original demographics, search arguments, returned Patient IDs, proposed references and matching tool replies in order. The offline comparison tracks IDs visible on earlier returned pages, including ambiguous pages. It compares the last path component of common patient and subject arguments. It cannot prove identity, interpret arbitrary identifiers or guarantee detection of mistakes. A changed proposal can be a correction. An absent earlier lookup can be appropriate when the task supplies an ID. A rejected proposal may never have executed. No flags or answer keys are fed back into the model. The same diagnostics work on historical logs where the relevant messages were saved.
 
 Use **Length stop** for generation cutoffs and **Repeated proposals** for identical arguments. Per-turn token counts are shown when reported. Per-condition manifests retain the prompt hash, schema, requested generation limit and advertised server context. Incomplete runs remain inspectable with `review --run /path/to/sweep`. Keep the entire directory and reviewer exports private.
+
+## Run the longer thinking and token sweep
+
+Keep the isolated benchmark FHIR service running and finish other model jobs. From the GB10 checkout run
+
+```sh
+bash scripts/gb10.sh budget
+```
+
+This starts a background worker and prints the command to follow its private log. Check that log for startup errors, the sweep directory, each episode and the final paired results. Closing the log viewer leaves the worker running. Keep the machine awake. Sites that terminate processes on logout should use their scheduler or a persistent terminal with the foreground equivalent `bash scripts/gb10.sh mab2 sweep --budget --manage-server`.
+
+The launcher may replace its managed model container when the context changes. A successful run leaves the model serving at 131,072 tokens with thinking still off by default. The benchmark requests thinking per condition. To restore 64K afterwards, use `MEDGEMMA_CONTEXT=65536 bash scripts/gb10.sh serve`. If the server cannot allocate 128K, inspect its Docker logs. A smaller context would be a different experiment.
+
+| Conditions | Total context | Max generated per turn | Thinking |
+|---|---:|---:|---|
+| ref64 | 65,536 | 4,096 | off |
+| off4 | 131,072 | 4,096 | off |
+| off32 | 131,072 | 32,768 | off |
+| think32, think16, think8, think4, think2 | 131,072 | 32,768 down to 2,048 by halves | on |
+
+The default schedules 80 episodes across the same ten original tasks. MCP flat, serial-v1, eight decisions and temperature zero stay fixed. The matched controls distinguish a context change, a generation cap change and a thinking toggle. A fixed ladder retains non-monotonic results. These inspected tasks are development data. Confirm promising settings on unseen tasks. This experiment does not reproduce Google's model-card setup.
+
+The [MedGemma card](https://developers.google.com/health-ai-developer-foundations/medgemma/model-card) describes retaining thinking during tool continuations. Before the first thinking cell the runner checks the calculator exchange and whether varying a synthetic assistant marker changes actual prompt token counts. It tries the reasoning and reasoning_content fields. It stops if neither works or if the probe yields no parsed reasoning. This checks the serving path without asserting exact token placement. Tool-turn reasoning is carried only in the current episode's live requests. The runner saves presence flags and usage. Check server-side logging separately.
+
+Use `bash scripts/gb10.sh mab2 review --open` during or after the run. Regenerate to refresh. Inspect paired wins and losses, exclusions, patient flags, length stops, measured output tokens, model latency and maximum input. Short failures can look inexpensive. Inspect task outcomes alongside medians. A generation cap shares the total context with the prompt and accumulated history. Context rejections and length stops are recorded separately. The budget worker permits up to one hour of HTTP read inactivity per generation.
+
+To continue after interruption, use the directory printed near the beginning of the log.
+
+```sh
+bash scripts/gb10.sh budget --resume /absolute/path/to/sweep
+```
+
+Repeat any nondefault suite, interface and sampling arguments. Resume verifies the plan, task order and condition manifests, preserves recorded episodes including unscored ones, archives a torn final line and continues at the first unwritten episode. Start a fresh sweep to rerun recorded failures. Keep the source checkout, model weights and FHIR instance fixed throughout.

@@ -158,6 +158,17 @@ case "${1:-help}" in
         nvidia-smi
         exec python3 "$repo/scripts/gb10_server.py" "$repo" "$root" "$model" ;;
     probe) bench probe ;;
+    budget)
+        # Keep the private log outside the checkout. The foreground command
+        # remains available for schedulers and interactive troubleshooting.
+        shift
+        mkdir -p "$root/runs/mab2"
+        log=$(mktemp "$root/runs/mab2/budget-XXXXXXXX")
+        nohup env PYTHONUNBUFFERED=1 bash "$repo/scripts/gb10.sh" mab2 sweep \
+            --budget --manage-server "$@" >"$log" 2>&1 </dev/null &
+        echo "Launched worker $!. Check the log for startup and completion."
+        printf 'tail -f %q\n' "$log"
+        ;;
     mab2)
         shift
         if [[ ${1:-} == fetch ]]; then
@@ -209,6 +220,7 @@ case "${1:-help}" in
         bench status ;;
     help|-h|--help)
         echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
+        echo 'bash scripts/gb10.sh budget [--resume DIRECTORY]  (background, replaces managed model server as needed)'
         echo 'bash scripts/gb10.sh mab2 {fetch|check|run|compare|sweep|report|trace|review} [options]  (docs/GB10_MAB2.md)'
         echo 'Retry individual installation stages with stanford, clinseek-env or images.' ;;
     *) fail "Unknown step: $1" ;;

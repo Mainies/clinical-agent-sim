@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from clinical_sim.mab2 import ContextLimitError, Model
+from clinical_sim.mab2 import BenchmarkHTTP, ContextLimitError, Model, episode
+from clinical_sim.mab2_budget import verify_history
 from clinical_sim.mab2_patient_audit import annotate
 from clinical_sim.mab2_sweep import ensure_context
 
@@ -61,3 +62,27 @@ class SweepTests(unittest.TestCase):
             self.assertEqual(payload['max_tokens'],cap)
             self.assertFalse(payload['parallel_tool_calls'])
             self.assertFalse(payload['chat_template_kwargs']['enable_thinking'])
+
+    def test_ignored_history_fails_before_scoring(self):
+        model = Model(8000,'fixture')
+        model.thinking = True
+        model.request = Mock(return_value={'usage':{'prompt_tokens':123}})
+        with self.assertRaisesRegex(RuntimeError,'did not retain'):
+            verify_history(model,[{'role':'assistant'},{'role':'tool'}],[])
+
+    def test_reasoning_continues_only_in_memory(self):
+        model = Model(8000,'fixture')
+        model.thinking = True
+        model.history_field = 'reasoning_content'
+        def reply(name,args):
+            call = dict(id=name,function=dict(name=name,arguments=args))
+            return dict(choices=[dict(message=dict(reasoning='private-marker',tool_calls=[call]))])
+        model.chat = Mock(side_effect=[reply('calculator','{"expression":"1"}'),reply('finish','{"value":[1]}')])
+        def dispatch(name,args):
+            return dict(result=1 if name=='calculator' else [1])
+        row = episode(model,'system',dict(id='x',instruction='fixture'),{},lambda *_:True,
+                      BenchmarkHTTP(),([],dispatch))
+        self.assertTrue(row['score'])
+        self.assertEqual(model.chat.call_args.args[0][2]['reasoning_content'],'private-marker')
+        self.assertNotIn('private-marker',str(row))
+        self.assertTrue(row['usage'][0]['reasoning_present'])

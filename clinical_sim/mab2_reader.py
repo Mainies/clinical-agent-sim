@@ -6,6 +6,7 @@ import tempfile
 import webbrowser
 
 from .mab2_trace import ARMS, arguments, saved_paths
+from .mab2_budget import BUDGETS, metrics
 from .offline_reader import html
 from .mab2_patient_audit import annotate
 
@@ -54,22 +55,25 @@ def collect(paths):
         manifest = json.loads(raw)
         interface = manifest.get('arm', 'direct')
         arm = manifest.get('cell') or interface
-        if interface not in ARMS or arm not in (*ARMS, 'baseline','a','b','c','d') or arm in manifests:
+        if interface not in ARMS or arm not in (*ARMS, 'baseline','a','b','c','d', *(c[0] for c in BUDGETS)) or arm in manifests:
             raise ValueError('Unexpected or duplicate benchmark arm')
         schemas = {t['function']['name']: t['function']['parameters'] for t in manifest['tools']}
-        manifests[arm] = dict(interface=interface, context=manifest.get('context_limit'),
+        manifests[arm] = dict(interface=interface, thinking=manifest.get('thinking'),
+                              history_field=manifest.get('history_field'), context=manifest.get('context_limit'),
                               output=manifest.get('max_tokens'), prompt=manifest.get('prompt_version'),
                               prompt_hash=manifest.get('prompt_sha256'), model=manifest.get('model'), suite=manifest.get('suite'),
                               steps=manifest.get('steps'), upstream=manifest.get('upstream'),
                               digest=sha256(raw).hexdigest(), schemas=schemas)
         expected = set(manifest.get('tasks', []))
         found = set()
+        usage = []
         with log.open('rb') as stream:
             for line in stream:
                 if not line.endswith(b'\n'):
                     warnings.append(f'{arm} has an unfinished final line. Regenerate after completion.')
                     break
                 episode = json.loads(line)
+                usage.append(dict(usage=episode.get("usage", [])))
                 identity = episode['id']
                 if identity in found or (expected and identity not in expected):
                     raise ValueError('Duplicate or unexpected task in run')
@@ -86,11 +90,16 @@ def collect(paths):
                     system=[m['content'] for m in messages if m['role']=='system'], turns=history,
                     answer=[t['value'] for t in episode.get('trace', []) if t.get('type')=='finish'],
                     reads=sum(e.get('stage')=='tool' for e in episode.get('http', [])))
+        manifests[arm]['usage'] = metrics(usage)
         if expected - found:
             warnings.append(f'{arm} has {len(expected-found)} planned tasks without saved results.')
     if not rows:
         raise SystemExit('No completed episodes in this run.')
-    release = sha256(json.dumps(manifests, sort_keys=True).encode()).hexdigest()
+    # Preserve worksheet keys for historical reports when adding display metrics.
+    fields = ('interface','context','output','prompt','prompt_hash','model','suite',
+              'steps','upstream','digest','schemas')
+    identity = {k:{f:v[f] for f in fields} for k,v in manifests.items()}
+    release = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return dict(release=release, manifests=manifests, warnings=warnings, rows=list(rows.values()))
 
 

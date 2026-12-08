@@ -126,8 +126,8 @@ def saved_paths(args):
             raise SystemExit("No saved benchmark runs found.")
         directory = runs[-1]
     if (directory / "sweep.json").exists():
-        from .mab2_sweep import CELLS
-        return directory, [directory / label for label, *_ in CELLS]
+        from .mab2_sweep import labels
+        return directory, [directory / label for label in labels()]
     paths = (
         [directory / a for a in ARMS]
         if any((directory / arm).is_dir() for arm in ARMS)
