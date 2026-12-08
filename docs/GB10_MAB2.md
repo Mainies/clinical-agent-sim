@@ -120,3 +120,17 @@ unscored. Review passes without chart reads. Even a successful GET may return
 no relevant rows. Some rules check only the proposed action. New family 1
 uses the grader's current UTC date for a lookback. Retain grading timestamps.
 The pilot is a prefix of the larger run. Avoid counting those cases twice.
+
+## Review a saved pilot
+
+Run `bash scripts/gb10.sh mab2 report` for the most recent run, or append
+a run directory to select an earlier one. This reads local traces, rechecks
+invalid arguments with the pinned validators and leaves scores unchanged.
+It makes no model or FHIR calls. The report omits chart content, argument
+values and free text. Keep raw logs on the benchmark machine.
+
+A missing structured call could reflect generation, truncation or parsing.
+Check the stop reason. The original traces did not retain free text.
+Repeated calls count identical tool names and JSON arguments, even when
+they occurred several steps apart. They are a clue, not proof of a loop.
+Only explicit finishes reach the task grader.

@@ -220,3 +220,13 @@ class UpstreamIntegration(unittest.TestCase):
                         set(summary["passes_without_reads"]),
                         {f"task{i}" for i in range(4, 9)},
                     )
+            with (
+                patch("sys.argv", ["mab2", "--root", tmp, "report"]),
+                patch.object(Path, "read_text", substitute),
+                patch.object(requests.adapters.HTTPAdapter, "send") as network,
+                patch("builtins.print") as output,
+            ):
+                mab2.main()
+                network.assert_not_called()
+                self.assertIn("Recorded", str(output.call_args))
+                self.assertNotIn("private-id", str(output.call_args_list))

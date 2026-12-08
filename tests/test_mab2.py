@@ -124,3 +124,32 @@ class RunnerTests(unittest.TestCase):
             select(tasks, 3)
         with self.assertRaises(ValueError):
             calculate("2**999999")
+
+
+class ReportTests(unittest.TestCase):
+    def test_invalid_fields_without_values(self):
+        from pydantic import BaseModel
+
+        from clinical_sim.mab2_report import describe
+
+        class Finish(BaseModel):
+            value: list[int]
+
+        tools = {"finish": SimpleNamespace(input_schema=Finish)}
+        message = reply("finish", value="private")["choices"][0]["message"]
+        message["role"] = "assistant"
+        row = {
+            "id": "task2_private",
+            "status": "invalid_call",
+            "messages": [message] * 2,
+        }
+        outcome, line = describe(row, tools)
+        self.assertEqual(outcome, "invalid_call")
+        self.assertIn("value=list_type", line)
+        self.assertIn("repeated_calls=1", line)
+        self.assertNotIn("private", line)
+        row["status"] = "missing_or_multiple_calls"
+        message["tool_calls"] *= 2
+        self.assertEqual(describe(row, tools)[0], "multiple_calls")
+        message["tool_calls"] = []
+        self.assertEqual(describe(row, tools)[0], "no_call")

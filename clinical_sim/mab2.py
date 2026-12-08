@@ -338,6 +338,10 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("fetch")
+    review = commands.add_parser(
+        "report", help="Inspect the latest saved run or a run directory offline"
+    )
+    review.add_argument("directory", nargs="?", type=Path)
     for action in ("check", "run"):
         sub = commands.add_parser(action)
         sub.add_argument("--model", required=True)
@@ -346,6 +350,10 @@ def main():
         if action == "run":
             sub.add_argument("--per-family", type=int, choices=range(1, 31), default=1)
     args = parser.parse_args()
+    if args.action == "report":
+        from .mab2_report import report
+
+        return report(args.root, args.directory, checkout, PIN)
     os.umask(0o077)
     path = args.root / "benchmarks/MedAgentBenchV2"
     checkout(path, args.action == "fetch")
