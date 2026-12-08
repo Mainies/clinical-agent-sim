@@ -158,6 +158,15 @@ case "${1:-help}" in
         nvidia-smi
         exec python3 "$repo/scripts/gb10_server.py" "$repo" "$root" "$model" ;;
     probe) bench probe ;;
+    seal)
+        shift
+        [[ -x "$envs/hub/bin/python" ]] || fail 'Missing the GB10 Hugging Face environment'
+        mkdir -p "$root/runs/seal-id"
+        log=$(mktemp "$root/runs/seal-id/evaluation-XXXXXXXX")
+        nohup "$envs/hub/bin/python" -Bu "$repo/scripts/gb10_seal.py" "$root" "$@" >"$log" 2>&1 </dev/null &
+        echo "Queued SEAL-ID worker $!. Check the private log for startup and completion."
+        printf 'tail -f %q\n' "$log"
+        ;;
     budget)
         # Keep the private log outside the checkout. The foreground command
         # remains available for schedulers and interactive troubleshooting.
@@ -220,6 +229,7 @@ case "${1:-help}" in
         bench status ;;
     help|-h|--help)
         echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
+        echo 'bash scripts/gb10.sh seal [--package /private/path/candidate.zip]  (docs/SEAL_CANDIDATES.md)'
         echo 'bash scripts/gb10.sh budget [--resume DIRECTORY]  (background, replaces managed model server as needed)'
         echo 'bash scripts/gb10.sh mab2 {fetch|check|run|compare|sweep|report|trace|review} [options]  (docs/GB10_MAB2.md)'
         echo 'Retry individual installation stages with stanford, clinseek-env or images.' ;;

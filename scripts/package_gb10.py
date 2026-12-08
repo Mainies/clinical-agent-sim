@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = [
     'requirements.lock.txt', 'config/compact.json', 'config/context-pilot.json', 'config/shared-views.json', 'scripts/gb10.sh',
     'scripts/gb10_fhir.py', 'scripts/gb10_server.py', 'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
+    'scripts/gb10_seal.py', 'scripts/seal_candidate.py', 'tests/test_seal_candidate.py', 'docs/SEAL_CANDIDATES.md',
     'docs/GB10_MAB2.md', 'docs/MEDAGENTBENCH_V2_REVIEW.md',
     'clinical_sim/static/benchmark_reader.html', 'clinical_sim/static/mab2_reader.js',
     'clinical_sim/static/review_notes.js', 'clinical_sim/static/markdown-it.min.js',

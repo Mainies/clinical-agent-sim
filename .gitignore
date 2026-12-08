@@ -21,3 +21,10 @@ __pycache__/
 *.pem
 *.key
 *.private.*
+
+# Frozen candidate transfer and inference artefacts.
+/candidate.zip
+/seal-id-candidate.zip
+/requests.jsonl
+/answers.jsonl
+/run.json
