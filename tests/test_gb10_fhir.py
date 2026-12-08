@@ -15,7 +15,8 @@ class ChartLaunch(unittest.TestCase):
         docker.side_effect = [
             "amd64",
             "aarch64",
-            "",
+            "sha256:source",
+            "sha256:native",
             "owned",
             "",
             running,
@@ -23,8 +24,9 @@ class ChartLaunch(unittest.TestCase):
             "0",
         ]
         fhir.launch("image")
-        args = docker.call_args_list[3].args
-        self.assertIn("linux/amd64", args)
+        args = docker.call_args_list[4].args
+        self.assertIn("linux/arm64", args)
+        self.assertIn("sha256:native", args)
         self.assertIn("JAVA_TOOL_OPTIONS=" + fhir.JAVA, args)
         self.assertIn("127.0.0.1:8080:8080", args)
         sleep.assert_called_once()
@@ -57,3 +59,27 @@ class ChartLaunch(unittest.TestCase):
         ]
         self.assertFalse(fhir.ready()[0])
         self.assertTrue(fhir.ready()[0])
+
+    @patch.object(fhir.subprocess, "run")
+    @patch.object(fhir, "docker")
+    def test_native_build_only_copies_packaged_snapshot(self, docker, run):
+        docker.side_effect = [
+            "sha256:abc",
+            "",
+            '["java","--class-path","/app/main.war","Main"]',
+            "",
+            "native",
+        ]
+        self.assertEqual(fhir.native_chart("original"), "native")
+        command = run.call_args.args[0]
+        self.assertEqual(command[-1], "-")
+        self.assertIn("linux/arm64", command)
+        self.assertNotIn("--privileged", command)
+        recipe = run.call_args.kwargs["input"]
+        self.assertIn("FROM eclipse-temurin:17-jre", recipe)
+        self.assertNotIn("RUN ", recipe.split("FROM eclipse-temurin")[0])
+        for folder in ("app", "configs", "data"):
+            self.assertIn(f"/{folder}/ /{folder}/", recipe)
+        self.assertIn(
+            'ENTRYPOINT ["java", "--class-path", "/app/main.war", "Main"]', recipe
+        )

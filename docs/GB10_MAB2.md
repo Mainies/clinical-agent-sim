@@ -51,24 +51,20 @@ on loopback, retries during startup and prints recent container logs on
 failure. Keep logs local. Ctrl-C stops only the chart created by this launch.
 If port 8080 is already occupied, stop the previous benchmark terminal first.
 
-The default Stanford image uses linux/amd64. The launcher selects the
-platform and applies the [authors’ JVM settings](https://github.com/ericoericochen/medagentbenchv2/blob/46c93f39bd8679af35790eaaa5dd41bc067024a0/bin/run_emr.sh).
-Override them with STANFORD_JAVA_OPTIONS if needed. ARM execution depends
-on Docker's emulator. The launcher checks whether the image shell can run.
+On ARM64 the launcher uses the Stanford AMD64 image as a source of files.
+Docker copies its Java application, configuration and benchmark snapshot
+into a local ARM64 Eclipse Temurin Java 17 image. The build receives only
+a Dockerfile. No host chart directory is mounted. It requires a local Docker
+builder with access to the daemon's image store, disk for the copied snapshot
+and access to pull the Java base on first use. Subsequent runs reuse the
+derived image keyed by the Stanford source ID. Record the printed runtime ID.
 
-If Docker reports an **exec format error**, an administrator can enable
-AMD64 emulation using the [Docker QEMU instructions](https://docs.docker.com/build/building/multi-platform/#install-qemu-manually).
-The following optional command runs a privileged installer and changes host
-binary format registration. Use it only if permitted on this machine.
-
-```bash
-docker run --privileged --rm tonistiigi/binfmt --install amd64
-bash scripts/gb10.sh fhir
-```
-
-Alternatively use an approved compatible image with the same benchmark
-snapshot in a fresh GB10_ROOT and set STANFORD_IMAGE before the first pull.
-The launcher never installs host emulation automatically.
+No sudo, emulation or privileged installer is needed for this path.
+Leave STANFORD_PLATFORM unset for automatic native selection. An explicit
+linux/amd64 override runs the original image and requires working emulation
+on ARM. Both paths apply the [authors’ JVM settings](https://github.com/ericoericochen/medagentbenchv2/blob/46c93f39bd8679af35790eaaa5dd41bc067024a0/bin/run_emr.sh).
+Override them with STANFORD_JAVA_OPTIONS if needed. The native runtime differs
+from the published image. Verify the pilot on your host before scaling.
 
 ## Check the model and run
 
