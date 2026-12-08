@@ -167,3 +167,57 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(result["gained"], 1)
         self.assertEqual(result["lost"], 1)
         self.assertEqual(result["delta_percentage_points"], 0)
+
+
+class TraceTests(unittest.TestCase):
+    def test_local_batch_and_result_are_distinguished(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from pathlib import Path
+
+        from clinical_sim.mab2 import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "runs/mab2/run/mcp-flat"
+            root.mkdir(parents=True)
+            schema = {"type": "object", "properties": {"patient": {"type": "string"}}}
+            manifest = {
+                "arm": "mcp-flat",
+                "tools": [{"function": {"name": "search", "parameters": schema}}],
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest))
+            call = reply("search", patient="example")["choices"][0]["message"][
+                "tool_calls"
+            ][0]
+            bad = reply("search", patient=123)["choices"][0]["message"]["tool_calls"][0]
+            messages = [
+                {"role": "user", "content": "Synthetic question"},
+                {"role": "assistant", "tool_calls": [call]},
+                {
+                    "role": "tool",
+                    "tool_call_id": call["id"],
+                    "content": "synthetic result",
+                },
+                {"role": "assistant", "tool_calls": [call, bad]},
+            ]
+            row = {
+                "id": "task6_demo",
+                "score": False,
+                "status": "missing_or_multiple_calls",
+                "messages": messages,
+                "http": [{"stage": "grader", "url": "private-reference"}],
+            }
+            (root / "episodes.jsonl").write_text(json.dumps(row) + "\n" + '{"partial":')
+            out = io.StringIO()
+            with (
+                patch("sys.argv", ["mab2", "--root", tmp, "trace", "6", "--multiple"]),
+                redirect_stdout(out),
+            ):
+                main()
+            text = out.getvalue()
+            self.assertIn("None of these calls ran", text)
+            self.assertIn("same arguments as 1.1", text)
+            self.assertIn("patient (int) failed type", text)
+            self.assertEqual(text.count("synthetic result"), 1)
+            self.assertNotIn("private-reference", text)

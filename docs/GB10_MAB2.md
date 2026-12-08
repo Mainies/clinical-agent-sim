@@ -187,3 +187,28 @@ Runs use fixed arm order. Server warm-up and nondeterminism can affect results.
 Keep the snapshot and serving configuration fixed. Treat these previously
 inspected pilot tasks as development examples. Freeze the design before using
 held-out patients. A ten-task pilot cannot establish clinical usefulness.
+
+## Inspect individual decisions
+
+Run these in the repository on the GB10. Output includes chart values and
+belongs on that machine. No model or FHIR connection is needed.
+
+```bash
+bash scripts/gb10.sh mab2 trace --multiple | less
+bash scripts/gb10.sh mab2 trace 6 | less
+bash scripts/gb10.sh mab2 trace 6 --arm mcp-flat --full | less
+```
+
+The first command shows episodes with rejected batches. The second groups
+the same task across all available arms. The third includes the system
+prompt and unabridged tool replies. Press q to exit. Omit the number for all
+families, or give an exact task ID. Use --run followed by a saved directory
+to review an earlier run. Only completed episode records are visible.
+
+The viewer reads the assistant messages because rejected batches never
+reach the execution trace. It checks proposed argument shapes against the
+saved JSON schemas, flags repeats and matches returned results by turn and
+call ID. Schema checks are retrospective and cannot establish whether a
+rejected action would have succeeded. Older runs retained structured calls
+and stop metadata but discarded ordinary assistant text. No grader requests
+or private answer keys are displayed.

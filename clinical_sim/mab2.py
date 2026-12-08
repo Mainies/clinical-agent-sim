@@ -341,6 +341,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)
+    from . import mab2_trace
+
+    mab2_trace.options(
+        commands.add_parser("trace", help="Read local model calls and chart results")
+    )
     commands.add_parser("fetch")
     review = commands.add_parser(
         "report", help="Inspect the latest saved run or a run directory offline"
@@ -354,6 +359,8 @@ def main():
         if action in ("run", "compare"):
             sub.add_argument("--per-family", type=int, choices=range(1, 31), default=1)
     args = parser.parse_args()
+    if args.action == "trace":
+        return mab2_trace.show(args)
     if args.action == "report":
         from .mab2_report import report
 
