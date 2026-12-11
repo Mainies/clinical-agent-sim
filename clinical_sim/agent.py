@@ -86,13 +86,15 @@ class ModelConfig:
 
 
 class ChatModel:
+    terminal_framing_errors = False
+
     def __init__(self, config):
         config.validate()
         self.config = config
 
     def prepare(self, payload):
         if self.config.api_style == "chat_completions":
-            if self.config.model == gemma_output.MODEL:
+            if self.config.model in gemma_output.VLLM_MODELS:
                 return {**payload, **gemma_output.request_options()}
             return payload
         items, instructions = [], []
@@ -132,8 +134,9 @@ class ChatModel:
                 raise InfrastructureError("Model response exceeded transport limit")
             result = json.loads(data)
             if self.config.api_style == "chat_completions":
-                if self.config.model == gemma_output.MODEL:
-                    return gemma_output.parse_response(result, data)
+                if self.config.model in gemma_output.VLLM_MODELS:
+                    return gemma_output.parse_response(
+                        result, data, terminal_framing_errors=self.terminal_framing_errors)
                 return result
             if result.get("model") != self.config.model:
                 raise InfrastructureError("Provider returned a different model identity")

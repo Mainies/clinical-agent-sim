@@ -178,6 +178,24 @@ case "${1:-help}" in
         echo "Launched worker $!. Check the log for startup and completion."
         printf 'tail -f %q\n' "$log"
         ;;
+    mab2-au)
+        shift
+        au="$envs/mab2-au/bin/python"
+        if [[ ${1:-} == setup ]]; then
+            [[ $# == 1 ]] || fail 'Usage: bash scripts/gb10.sh mab2-au setup'
+            prepare_uv
+            venv mab2-au 3.12 -r requirements.lock.txt
+            exec "$au" -B -m clinical_sim.mab2 --root "$root" fetch
+        fi
+        if [[ ! -x "$au" ]]; then
+            case "${1:-help}" in
+                help|-h|--help) echo 'Run bash scripts/gb10.sh mab2-au setup first. See docs/GB10_MAB2_AU.md.'; exit 0 ;;
+                *) fail 'Run bash scripts/gb10.sh mab2-au setup first' ;;
+            esac
+        fi
+        export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
+        export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+        exec "$au" -Bu -m scripts.gb10_mab2_au --root "$root" "$@" ;;
     mab2)
         shift
         if [[ ${1:-} == fetch ]]; then
@@ -231,6 +249,7 @@ case "${1:-help}" in
         echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
         echo 'bash scripts/gb10.sh seal [--package /private/path/seal-id-candidate]  (docs/SEAL_CANDIDATES.md)'
         echo 'bash scripts/gb10.sh budget [--resume DIRECTORY]  (background, replaces managed model server as needed)'
+        echo 'bash scripts/gb10.sh mab2-au {setup|prepare|check|view|validate|run|grade} [--full]  (docs/GB10_MAB2_AU.md)'
         echo 'bash scripts/gb10.sh mab2 {fetch|check|run|compare|sweep|report|trace|review} [options]  (docs/GB10_MAB2.md)'
         echo 'Retry individual installation stages with stanford, clinseek-env or images.' ;;
     *) fail "Unknown step: $1" ;;

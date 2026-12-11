@@ -28,7 +28,7 @@ DEFAULT_BUNDLE = ROOT / "outputs/ehr-fhir-r4/v0.1-source-only/chart-001/bundle.j
 
 
 class Workspace:
-    def __init__(self, bundle=DEFAULT_BUNDLE, fhir_base="http://127.0.0.1:8088/fhir", runs=None, cohort=None, engine=None, model_picker=False, task_skills=None):
+    def __init__(self, bundle=DEFAULT_BUNDLE, fhir_base="http://127.0.0.1:8088/fhir", runs=None, cohort=None, engine=None, model_picker=False, task_skills=None, frozen_mab2=False):
         from .graph_runner import ConsultationEngine
         from .harness import Profile
         self.engine = engine or ConsultationEngine(Profile.load(ROOT / 'config/compact.json'))
@@ -45,7 +45,8 @@ class Workspace:
         # Check before loading any model credentials or constructing the picker.
         self.catalog = {}
         self.selected_case = None
-        self.chart_only = restricted(catalog)
+        self.frozen_mab2 = frozen_mab2
+        self.chart_only = frozen_mab2 or restricted(catalog)
         if cohort:
             root = Path(cohort).resolve().parent
             for entry in catalog['cases']:
@@ -92,6 +93,9 @@ class Workspace:
         with self.lock:
             if expected_case is not None and expected_case!=self.selected_case:
                 raise ValueError('Selected case changed. Refresh the chart before continuing.')
+            if self.frozen_mab2:
+                from .mab2_chart import frozen_access
+                return frozen_access(self.bundle, snapshot_info=self.snapshot_info)
             return FhirAccess(self.bundle, self.fhir_base, snapshot_info=self.snapshot_info, chart_only=self.chart_only)
 
     def select_case(self,case_id):
@@ -408,7 +412,10 @@ def main():
     parser.add_argument('--profile', type=Path, help='Versioned consultation JSON')
     parser.add_argument('--task-skills', type=Path, help='Optional trusted instructions by clinician-selected question type')
     parser.add_argument('--model-picker', action='store_true', help='Start on Luna and allow switching to configured loopback MedGemma servers')
+    parser.add_argument("--frozen-mab2", action="store_true", help="Browse a patient-bound benchmark cohort locally, without HAPI or model access")
     args = parser.parse_args()
+    if args.frozen_mab2 and (not args.cohort or args.start_fhir or args.model_picker):
+        parser.error("--frozen-mab2 requires --cohort and excludes --start-fhir and --model-picker")
     try:
         from . import graph_runner  # Check dependencies before opening the demo.
     except ImportError:
@@ -446,7 +453,7 @@ def main():
     from .harness import Profile
     profile = Profile.load(args.profile) if args.profile else Profile.load(ROOT / 'config/compact.json')
     workspace = Workspace(args.bundle, args.fhir_base, args.runs, cohort=args.cohort,
-                          engine=graph_runner.ConsultationEngine(profile), model_picker=args.model_picker, task_skills=args.task_skills)
+                          engine=graph_runner.ConsultationEngine(profile), model_picker=args.model_picker, task_skills=args.task_skills, frozen_mab2=args.frozen_mab2)
     if args.env_file and not workspace.chart_only:
         for line in args.env_file.read_text().splitlines():
             if line.strip().startswith('OPENAI_API_KEY='):

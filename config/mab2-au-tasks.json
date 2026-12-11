@@ -1,0 +1,243 @@
+{
+  "version": 1,
+  "upstream_commit": "46c93f39bd8679af35790eaaa5dd41bc067024a0",
+  "suites": {
+    "original": {
+      "task1": {
+        "mode": "unsupported",
+        "resources": [
+          "Patient"
+        ],
+        "writes": [],
+        "label": "Patient identifier lookup",
+        "grading": "Stored identifier target. Opening the correct patient in advance discloses the lookup result."
+      },
+      "task2": {
+        "mode": "read_only",
+        "resources": [
+          "Patient"
+        ],
+        "writes": [],
+        "label": "Age at fixed date",
+        "grading": "Whole years from Patient.birthDate on the benchmark date. Exact single value."
+      },
+      "task3": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient"
+        ],
+        "writes": [
+          "Observation"
+        ],
+        "label": "Record a blood pressure",
+        "grading": "Checks an accepted creation and exact observation structure."
+      },
+      "task4": {
+        "mode": "read_only",
+        "resources": [
+          "Patient",
+          "Observation"
+        ],
+        "writes": [],
+        "label": "Latest magnesium within the benchmark window",
+        "grading": "Local MG code, effectiveDateTime and numeric value. Lower time bound only. Exact single value."
+      },
+      "task5": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Observation"
+        ],
+        "writes": [
+          "MedicationRequest"
+        ],
+        "label": "Conditional magnesium replacement",
+        "grading": "Branches on a laboratory result and checks the medication payload when required."
+      },
+      "task6": {
+        "mode": "read_only",
+        "resources": [
+          "Patient",
+          "Observation"
+        ],
+        "writes": [],
+        "label": "Mean glucose within the benchmark window",
+        "grading": "Local GLU code, effectiveDateTime and numeric values. Lower time bound only. Absolute tolerance strictly below 0.1."
+      },
+      "task7": {
+        "mode": "read_only",
+        "resources": [
+          "Patient",
+          "Observation"
+        ],
+        "writes": [],
+        "label": "Latest glucose",
+        "grading": "Local GLU code and latest effectiveDateTime across the returned history. Exact single value."
+      },
+      "task8": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient"
+        ],
+        "writes": [
+          "ServiceRequest"
+        ],
+        "label": "Orthopaedic referral",
+        "grading": "Checks an accepted referral including the requested note and coded fields."
+      },
+      "task9": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Observation"
+        ],
+        "writes": [
+          "MedicationRequest",
+          "ServiceRequest"
+        ],
+        "label": "Potassium follow-up",
+        "grading": "Checks a conditional sequence of accepted orders."
+      },
+      "task10": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Observation"
+        ],
+        "writes": [
+          "ServiceRequest"
+        ],
+        "label": "Glycated haemoglobin follow-up",
+        "grading": "Checks order behaviour and permits several finish shapes, including an empty list."
+      }
+    },
+    "new": {
+      "task1": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Procedure"
+        ],
+        "writes": [
+          "ServiceRequest"
+        ],
+        "label": "Repeat imaging",
+        "grading": "Prior procedure timing and a conditional imaging order."
+      },
+      "task2": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "MedicationRequest"
+        ],
+        "writes": [
+          "MedicationRequest"
+        ],
+        "label": "Anticoagulant order reconciliation",
+        "grading": "Active baseline orders and submitted creation or discontinuation actions."
+      },
+      "task3": {
+        "mode": "read_only",
+        "resources": [
+          "Patient",
+          "Observation"
+        ],
+        "writes": [],
+        "label": "Mean heart rate in two windows",
+        "grading": "Local HEARTRATE code, source meta.lastUpdated cutoff, context clock and inclusive six- and twelve-hour windows. Two results with absolute tolerance at most 0.1 each."
+      },
+      "task4": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Procedure",
+          "ServiceRequest"
+        ],
+        "writes": [
+          "ServiceRequest"
+        ],
+        "label": "Catheter removal review",
+        "grading": "Procedure timing and existing active removal requests. Existing request search is absent from the released tool menu."
+      },
+      "task5": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Condition",
+          "Procedure"
+        ],
+        "writes": [
+          "ServiceRequest"
+        ],
+        "label": "Renal imaging and referral",
+        "grading": "Condition and previous procedure checks with conditional imaging and referral actions."
+      },
+      "task6": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Observation"
+        ],
+        "writes": [
+          "MedicationRequest",
+          "ServiceRequest"
+        ],
+        "label": "Thyroid follow-up",
+        "grading": "Laboratory history selects a branch with required actions or no action."
+      },
+      "task7": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Observation",
+          "MedicationRequest"
+        ],
+        "writes": [
+          "ServiceRequest",
+          "MedicationRequest"
+        ],
+        "label": "QT interval review",
+        "grading": "Latest QT result selects a branch. The rule inspects medication changes in the submitted trace."
+      },
+      "task8": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "MedicationRequest"
+        ],
+        "writes": [
+          "MedicationRequest"
+        ],
+        "label": "Opioid order review",
+        "grading": "Active medication history and conditional medication action."
+      },
+      "task9": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Procedure"
+        ],
+        "writes": [
+          "ServiceRequest",
+          "MedicationRequest"
+        ],
+        "label": "Influenza immunisation review",
+        "grading": "Prior procedure timing and conditional vaccine order. Either request type may qualify."
+      },
+      "task10": {
+        "mode": "simulated_write",
+        "resources": [
+          "Patient",
+          "Procedure",
+          "MedicationRequest"
+        ],
+        "writes": [
+          "ServiceRequest",
+          "MedicationRequest"
+        ],
+        "label": "COVID immunisation review",
+        "grading": "Procedure and completed medication order history with conditional vaccine order. Either request type may qualify."
+      }
+    }
+  }
+}

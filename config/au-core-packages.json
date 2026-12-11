@@ -1,0 +1,140 @@
+{
+  "packages": [
+    {
+      "name": "hl7.fhir.au.core",
+      "version": "2.0.0",
+      "url": "https://hl7.org.au/fhir/core/2.0.0/package.tgz",
+      "sha256": "e202166028f370013a494b64edda891cedc021b6b85fae0fd2782812f5fb64cf",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1",
+        "hl7.terminology.r4": "7.0.1",
+        "hl7.fhir.uv.extensions.r4": "5.2.0",
+        "hl7.fhir.au.base": "6.0.0",
+        "hl7.fhir.uv.smart-app-launch": "2.2.0",
+        "hl7.fhir.uv.ipa": "1.1.0"
+      }
+    },
+    {
+      "name": "hl7.fhir.au.base",
+      "version": "6.0.0",
+      "url": "https://packages.fhir.org/hl7.fhir.au.base/6.0.0",
+      "sha256": "dfafe7d6891b784b610c393a4d65ab81f4bfc9093eabdd061c164b7e53437151",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1",
+        "hl7.terminology.r4": "7.0.1",
+        "hl7.fhir.uv.extensions.r4": "5.2.0"
+      }
+    },
+    {
+      "name": "hl7.fhir.r4.core",
+      "version": "4.0.1",
+      "url": "https://packages.fhir.org/hl7.fhir.r4.core/4.0.1",
+      "sha256": "ebd7731df7d36b5b7d39d5fb6c9d77b44bb7fe5742f1a2e87f164738c3289d44",
+      "dependencies": {}
+    },
+    {
+      "name": "hl7.fhir.uv.extensions.r4",
+      "version": "5.2.0",
+      "url": "https://packages.fhir.org/hl7.fhir.uv.extensions.r4/5.2.0",
+      "sha256": "b406e75575f05676559d0759770c5939d023ee72fb2ef38e0b3259328487720a",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1"
+      }
+    },
+    {
+      "name": "hl7.fhir.uv.ipa",
+      "version": "1.1.0",
+      "url": "https://packages.fhir.org/hl7.fhir.uv.ipa/1.1.0",
+      "sha256": "013b9f91683c496fc09eed93a8798b47dcbfb775587890fa3e11253a2409feef",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1",
+        "hl7.terminology.r4": "6.2.0",
+        "hl7.fhir.uv.extensions.r4": "5.2.0",
+        "hl7.fhir.uv.smart-app-launch": "2.0.0"
+      }
+    },
+    {
+      "name": "hl7.fhir.uv.smart-app-launch",
+      "version": "2.2.0",
+      "url": "https://packages.fhir.org/hl7.fhir.uv.smart-app-launch/2.2.0",
+      "sha256": "0bb498dd09677684239f24d279b6da711cd814449f2f473c2970fbe881ec9c70",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1",
+        "hl7.fhir.uv.extensions": "5.1.0-snapshot1",
+        "hl7.terminology": "5.5.0"
+      }
+    },
+    {
+      "name": "hl7.terminology.r4",
+      "version": "7.0.1",
+      "url": "https://packages.fhir.org/hl7.terminology.r4/7.0.1",
+      "sha256": "7e88619af8d6ec06f0f521a64800da7d8197ceb1c451c293ec1b796efce3840e",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1",
+        "hl7.fhir.uv.extensions.r4": "5.2.0"
+      }
+    },
+    {
+      "name": "hl7.fhir.uv.extensions",
+      "version": "5.1.0-snapshot1",
+      "url": "https://packages.fhir.org/hl7.fhir.uv.extensions/5.1.0-snapshot1",
+      "sha256": "8a1f92c1e77535cb2ae21b69028de81a21ea27bd24d0a76c43c7224b8f46b35c",
+      "dependencies": {
+        "hl7.terminology.r5": "5.3.0"
+      }
+    },
+    {
+      "name": "hl7.fhir.uv.smart-app-launch",
+      "version": "2.0.0",
+      "url": "https://packages.fhir.org/hl7.fhir.uv.smart-app-launch/2.0.0",
+      "sha256": "627e7a64e7abe130201fbae2ee7d2cb85d7d94972458d302c4d06d59e2c7d084",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1"
+      }
+    },
+    {
+      "name": "hl7.terminology",
+      "version": "5.5.0",
+      "url": "https://packages.fhir.org/hl7.terminology/5.5.0",
+      "sha256": "6d0947f9be882c06c29c693b784b751e8bd8700acdc0cf042bf4ce48d6b16698",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1",
+        "hl7.fhir.uv.extensions.r4": "1.0.0"
+      }
+    },
+    {
+      "name": "hl7.terminology.r4",
+      "version": "6.2.0",
+      "url": "https://packages.fhir.org/hl7.terminology.r4/6.2.0",
+      "sha256": "79404c9cc95491fc0155627cd039c401a6eb4748175328131e91b709a41300e2",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1"
+      }
+    },
+    {
+      "name": "hl7.fhir.uv.extensions.r4",
+      "version": "1.0.0",
+      "url": "https://packages.fhir.org/hl7.fhir.uv.extensions.r4/1.0.0",
+      "sha256": "b270eb5b0ea3d015398a5af6c86cab2718070cbb850e366ef050ce6d6eb4a9d3",
+      "dependencies": {
+        "hl7.fhir.r4.core": "4.0.1"
+      }
+    },
+    {
+      "name": "hl7.terminology.r5",
+      "version": "5.3.0",
+      "url": "https://packages.fhir.org/hl7.terminology.r5/5.3.0",
+      "sha256": "5366fbaf1b8a3d0bb69099a659d0a01377a541df284146d71f3a7dbea889d6c3",
+      "dependencies": {
+        "hl7.fhir.r5.core": "5.0.0"
+      }
+    },
+    {
+      "name": "hl7.fhir.r5.core",
+      "version": "5.0.0",
+      "url": "https://packages.fhir.org/hl7.fhir.r5.core/5.0.0",
+      "sha256": "74b27cd1bfce9e80eaceac431edf230b0945a443564fbf5512f82e5fa50a80d4",
+      "dependencies": {}
+    }
+  ]
+}

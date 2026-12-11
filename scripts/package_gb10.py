@@ -11,12 +11,23 @@ FILES = [
     'requirements.lock.txt', 'config/compact.json', 'config/context-pilot.json', 'config/shared-views.json', 'scripts/gb10.sh',
     'scripts/gb10_fhir.py', 'scripts/gb10_server.py', 'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
     'scripts/gb10_seal.py', 'scripts/seal_candidate.py', 'tests/test_seal_candidate.py', 'docs/SEAL_CANDIDATES.md',
+    'docs/GB10_MAB2_AU.md', 'docs/MAB2_AU.md', 'docs/MAB2_AU_TASKS.md', 'docs/MAB2_RETRIEVAL.md',
+    'scripts/gb10_mab2_au.py', 'scripts/mab2_au_grader.py', 'scripts/mab2_au_report.py',
+    'scripts/validate_au_core.py', 'scripts/ValidateAuCore.java', 'scripts/au_core_report.py',
+    'scripts/fetch_validator.py', 'scripts/fetch_au_core.py', 'config/au-core-packages.json',
+    'config/mab2-au-tasks.json', 'config/chart-review.json', 'config/task-skills.json',
+    'clinical_sim/static/app.js', 'clinical_sim/static/index.html', 'clinical_sim/static/style.css',
+    'clinical_sim/static/voice.js', 'tests/test_gb10_mab2_au.py', 'tests/test_mab2_au.py',
+    'tests/test_mab2_au_export.py', 'tests/test_mab2_au_tasks.py', 'tests/test_mab2_au_report.py',
+    'tests/test_mab2_retrieval.py', 'tests/test_mab2_trial.py', 'tests/test_mab2_trial_grade.py',
     'docs/GB10_MAB2.md', 'docs/MEDAGENTBENCH_V2_REVIEW.md',
     'clinical_sim/static/benchmark_reader.html', 'clinical_sim/static/mab2_reader.js',
     'clinical_sim/static/review_notes.js', 'clinical_sim/static/markdown-it.min.js',
     'clinical_sim/static/markdown-it.LICENSE', 'tests/test_mab2_reader.py', 'tests/test_mab2_sweep.py',
     'tests/test_gb10_fhir.py', 'tests/test_benchmarks.py', 'tests/test_mab2.py', 'tests/test_mab2_upstream.py',
 ] + ['clinical_sim/' + module + '.py' for module in (
+    'app consolidate followup mab2_au mab2_au_export mab2_au_mapping mab2_au_tasks mab2_chart mab2_retrieval '
+    'mab2_trial mab2_trial_grade speech synthea task_skills view_compare view_eval view_expansion view_results '
     '__init__ agent api_smoke convert benchmarks capabilities consult events evidence fhir_access gemma_output graph_runner '
     'harness mab2 mab2_compare mab2_mcp mab2_report mab2_budget mab2_sweep mab2_patient_audit mab2_reader offline_reader mab2_trace mab2_upstream mcp_client mcp_server medgemma navigation navigation_script provenance rendering snapshot trace_review working_memory clinical_time clinical_views view_access review_access chart_operations'
 ).split()]

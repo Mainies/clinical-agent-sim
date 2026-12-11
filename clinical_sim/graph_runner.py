@@ -62,13 +62,14 @@ FINAL = {'role': 'user', 'content': 'Retrieval has ended. Answer the original qu
 class ConsultationEngine:
     def __init__(self, profile=None, *, policy: AgentPolicy | None = None, provider=ChatModel,
                  session=chart_session, renderer=ObservationRenderer, budget=BudgetController,
-                 transport='stdio'):
+                 transport='stdio', final_instruction=None):
         self.profile = profile or Profile()
         self.policy = policy or SerialPolicy()
         if self.policy.name != self.profile.policy:
             raise ValueError('Profile requires a different registered policy')
         self.provider, self.session, self.renderer, self.budget = provider, session, renderer, budget
         self.transport = transport
+        self.final_message = FINAL if final_instruction is None else {'role': 'user', 'content': final_instruction}
 
     def run(self, access: ChartGateway, config, question, log: RunRecorder, model: ModelProvider | None = None):
         try:
@@ -304,8 +305,8 @@ async def _run(engine, access, config, question, log, model):
                 # still get the dispatch-time wire check.
                 if (profile.context_strategy == 'legacy' or type(engine.policy) is not SerialPolicy
                         or type(model) is not ChatModel):
-                    return budget.after_observation(messages, available_tools, FINAL, s['actions'], profile.context_strategy)
-                if not fits(messages + [FINAL], [], True):
+                    return budget.after_observation(messages, available_tools, engine.final_message, s['actions'], profile.context_strategy)
+                if not fits(messages + [engine.final_message], [], True):
                     return 'observation_withheld'
                 if s['actions'] >= max_actions:
                     return 'action_limit'
@@ -332,7 +333,7 @@ async def _run(engine, access, config, question, log, model):
         async def final_node(s):
             log.emit('retrieval_stopped', reason=s['stop_reason'], actions=s['actions'])
             log.emit('graph_node', node='final_answer')
-            s['messages'].append(dict(FINAL))
+            s['messages'].append(dict(engine.final_message))
             return accept_answer(s, await invoke(s, True))
 
         graph = build_graph(model_node, tool_node, final_node)

@@ -1,5 +1,9 @@
 # MedAgentBench v2 on the GB10
 
+[Run the paired Australian chart benchmark on the GB10](GB10_MAB2_AU.md).
+
+See the [MedAgentBench Australian transfer screen](MAB2_AU.md) for paired chart capture, task eligibility and AU Core checks.
+
 This port uses Chat Completions, simulated writes, a restricted calculator
 and eight serial decisions without feedback memory. Run a small local pilot
 first. The question is whether the served
