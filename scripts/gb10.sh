@@ -249,7 +249,7 @@ case "${1:-help}" in
         echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
         echo 'bash scripts/gb10.sh seal [--package /private/path/seal-id-candidate]  (docs/SEAL_CANDIDATES.md)'
         echo 'bash scripts/gb10.sh budget [--resume DIRECTORY]  (background, replaces managed model server as needed)'
-        echo 'bash scripts/gb10.sh mab2-au {setup|prepare|check|view|validate|run|grade} [--full]  (docs/GB10_MAB2_AU.md)'
+        echo 'bash scripts/gb10.sh mab2-au {setup|prepare|check|view|validate|run|grade|review} [--full]  (docs/GB10_MAB2_AU.md)'
         echo 'bash scripts/gb10.sh mab2 {fetch|check|run|compare|sweep|report|trace|review} [options]  (docs/GB10_MAB2.md)'
         echo 'Retry individual installation stages with stanford, clinseek-env or images.' ;;
     *) fail "Unknown step: $1" ;;

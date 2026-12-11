@@ -54,6 +54,18 @@ bash scripts/gb10.sh mab2-au grade --full
 
 On the reviewed image this selects 149 question pairs, or 298 consultations. One ambiguous clock stays excluded. Inspect actual counts on your image. For a smaller sample add `--limit 10 --trial first-ten` to run. Sampling rotates through families. The pilot overlaps the full set. Never pool them as independent observations.
 
+## Compare tasks and inspect a changed question
+
+From the GB10 checkout, run the following on a saved full trial.
+
+```bash
+bash scripts/gb10.sh mab2-au review --full
+```
+
+Open [the paired report](http://127.0.0.1:8092/) in a browser on the GB10. When connected remotely, forward port 8092 through your SSH session. The command prints each task’s pass count, scored denominator and percentage for both chart versions. Select an AU gain or loss count, then a question ID. Each column shows the submitted answer, stop reason, tool arguments and rendered evidence. Expand the messages for a model call to see the actual input. Call numbers align the two runs by position and can represent different actions.
+
+The report reads existing results locally. It needs neither the FHIR server nor the model service. For a named experiment or model run, pass the same `--name` and `--trial` as at inference. Use `--summary-only` for terminal output or `--port` to change the listener. The report shows the results available at launch. Restart it to pick up new consultations.
+
 ## Inspect a result
 
 Private files live under `$GB10_ROOT/runs/mab2-au/{pilot,full}/default/`. If GB10_ROOT is unset, start in the parent of the repository. Use `--name NAME` consistently across stages for a fresh capture directory.

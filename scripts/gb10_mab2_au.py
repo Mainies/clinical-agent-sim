@@ -137,7 +137,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     stages = parser.add_subparsers(dest="stage", required=True)
-    for name in ("prepare", "verify", "check", "view", "validate", "run", "grade"):
+    for name in (
+        "prepare",
+        "verify",
+        "check",
+        "view",
+        "validate",
+        "run",
+        "grade",
+        "review",
+    ):
         p = stages.add_parser(name)
         p.add_argument(
             "--full",
@@ -151,13 +160,16 @@ def main():
         )
         if name in ("prepare", "verify", "grade"):
             p.add_argument("--fhir-port", type=int, default=8080)
-        if name in ("run", "grade"):
+        if name in ("run", "grade", "review"):
             p.add_argument("--trial", type=label, default="medgemma")
         if name == "run":
             p.add_argument("--resume", action="store_true")
             p.add_argument("--model", default="google/medgemma-2-26B-A4B-it")
             p.add_argument("--base", default="http://127.0.0.1:8000/v1")
             p.add_argument("--limit", default="all")
+        if name == "review":
+            p.add_argument("--port", type=int, default=8092)
+            p.add_argument("--summary-only", action="store_true")
         if name == "view":
             p.add_argument("--arm", choices=("original", "adapted"), default="adapted")
             p.add_argument("--port", type=int, default=8091)
@@ -179,6 +191,16 @@ def main():
     run = folder / "capture"
     trial = folder / "trials" / getattr(args, "trial", "medgemma")
     print("Experiment", folder)
+    if args.stage == "review":
+        invoke(
+            "scripts.mab2_pair_review",
+            "--trial-dir",
+            trial,
+            "--port",
+            args.port,
+            *(["--summary-only"] if args.summary_only else []),
+        )
+        return
     if args.stage == "prepare":
         prepare(checkout, run, args.root, args.fhir_port, args.full)
     if not (run / "summary.json").is_file():

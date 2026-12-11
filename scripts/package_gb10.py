@@ -12,7 +12,7 @@ FILES = [
     'scripts/gb10_fhir.py', 'scripts/gb10_server.py', 'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
     'scripts/gb10_seal.py', 'scripts/seal_candidate.py', 'tests/test_seal_candidate.py', 'docs/SEAL_CANDIDATES.md',
     'docs/GB10_MAB2_AU.md', 'docs/MAB2_AU.md', 'docs/MAB2_AU_TASKS.md', 'docs/MAB2_RETRIEVAL.md',
-    'scripts/gb10_mab2_au.py', 'scripts/mab2_au_grader.py', 'scripts/mab2_au_report.py',
+    'scripts/mab2_pair_review.py', 'tests/test_mab2_pair_review.py', 'scripts/gb10_mab2_au.py', 'scripts/mab2_au_grader.py', 'scripts/mab2_au_report.py',
     'scripts/validate_au_core.py', 'scripts/ValidateAuCore.java', 'scripts/au_core_report.py',
     'scripts/fetch_validator.py', 'scripts/fetch_au_core.py', 'config/au-core-packages.json',
     'config/mab2-au-tasks.json', 'config/chart-review.json', 'config/task-skills.json',
