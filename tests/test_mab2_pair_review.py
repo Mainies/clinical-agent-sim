@@ -4,8 +4,10 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from scripts.mab2_pair_review import Review
+from scripts.mab2_pair_review import Review, flags
+import test_mab2_trial as fixture
 
 
 class TaskReviewTests(unittest.TestCase):
@@ -107,3 +109,47 @@ class TaskReviewTests(unittest.TestCase):
             self.assertIn(text, html)
         self.assertNotIn("<script>", html)
         self.assertIn("Trace unavailable", self.r.question(1, "", "changed"))
+
+
+class EvidenceReportTests(unittest.TestCase):
+    def run_pair(self, *responses):
+        case = fixture.PairedTrial()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        with patch.object(fixture.trial.LocalModel, "complete", side_effect=responses):
+            self.assertEqual(fixture.trial.run(case.args), 0)
+        return Review(case.args.out)
+
+    def test_identical_scores_can_hide_different_evidence(self):
+        read = fixture.reply(None, "fhir_read", {"resource_type": "Observation", "id": "o"})
+        report = self.run_pair(fixture.reply("[121]"), read, fixture.reply("[121]"))
+        self.assertIn("0 questions shown", report.index())
+        self.assertIn("1 questions shown", report.index(show="no_read"))
+        self.assertIn("1 questions shown", report.index(show="no_match"))
+        self.assertIn("0 questions shown", report.index(show="earlier"))
+        rows = [r for _, r in report.audit_summary()]
+        self.assertEqual(rows[0][2:5], ["1/1 (100%)", 1, 1])
+        self.assertEqual(rows[1][2:5], ["1/1 (100%)", 0, 0])
+        detail = report.question(0, "", "no_read")
+        self.assertIn("Opening messages match", detail)
+        self.assertIn("tool choice on call 1", detail)
+        self.assertIn("Matching observation in last request", detail)
+        self.assertNotIn("[121]", report.index(show="audit"))
+        direct = report.audit[("original", "task7_1"), "original"]
+        sentinel = {"grade": {"reference": [-1], "passed": True, "status": "pass"}}
+        self.assertEqual(flags(sentinel, direct), {"no_read"})
+
+    def test_different_rejected_decisions_and_unavailable_trace(self):
+        multiple = fixture.reply(None, "fhir_read", {"resource_type": "Patient", "id": "p"})
+        multiple["choices"][0]["message"]["tool_calls"] *= 2
+        report = self.run_pair(multiple, fixture.reply(""))
+        detail = report.question(0, "", "incomplete")
+        self.assertIn("tool choice on call 1", detail)
+        self.assertIn("Expected one serial tool call", detail)
+        pair = next(iter(report.pairs.values()))
+        pair["original"]["stop_reason"] = "stale"
+        self.assertIn("1 questions shown", report.index(show="unavailable"))
+        self.assertIn("0 questions shown", report.index(show="no_read"))
+        rows = [r for _, r in report.audit_summary()]
+        self.assertEqual(rows[0][2], "0/1 (0%)")
+        self.assertEqual(rows[1][-1], 1)

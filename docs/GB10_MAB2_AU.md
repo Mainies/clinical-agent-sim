@@ -45,6 +45,8 @@ To resume the same configuration append `--resume` to run. Completed wrong or ma
 
 ## Full transfer
 
+Before a new experiment, [check the source and Python environment](RELEASE_CHECK.md) and keep the manifest with the trial. Resume compares the implementation hashes of every Python module in `clinical_sim`. Finish interrupted trials using their original checkout and environment. A later checkout can review the saved results offline.
+
 ```bash
 bash scripts/gb10.sh mab2-au prepare --full
 bash scripts/gb10.sh mab2-au check --full
@@ -65,6 +67,22 @@ bash scripts/gb10.sh mab2-au review --full
 Open [the paired report](http://127.0.0.1:8092/) in a browser on the GB10. When connected remotely, forward port 8092 through your SSH session. The command prints each task’s pass count, scored denominator and percentage for both chart versions. Select an AU gain or loss count, then a question ID. Each column shows the submitted answer, stop reason, tool arguments and rendered evidence. Expand the messages for a model call to see the actual input. Call numbers align the two runs by position and can represent different actions.
 
 The report reads existing results locally. It needs neither the FHIR server nor the model service. For a named experiment or model run, pass the same `--name` and `--trial` as at inference. Use `--summary-only` for terminal output or `--port` to change the listener. The report shows the results available at launch. Restart it to pick up new consultations.
+
+### Evidence audit
+
+Select **Inspect evidence and retrieval failures**. The first visit replays scored traces locally. The terminal option `--summary-only` prints the same aggregate counts. A question can appear under several filters. Choose a question to inspect both traces, the opening messages, the first recorded difference after opening and the records that reached each model. A difference identifies a place to investigate. It cannot establish the cause of the outcome.
+
+| Flag | Interpretation |
+|---|---|
+| Pass without successful lookup | The submitted answer passed with zero successful chart calls. A successful empty search counts as a lookup. |
+| No matching record | At least one value was expected and a returned model request never contained a matching source. An all-empty reference is excluded from this flag. |
+| Earlier only | At least one matching source reached an earlier model call and none reached the last call that returned a response. |
+| Invalid request | At least one tool attempt failed input validation. The model may have recovered. |
+| Withheld or incomplete paging | A result exceeded the context budget, a continuation was left unopened or a requested view was partially delivered. |
+| Format error or incomplete run | The answer failed the numeric contract or the run stopped before producing a usable answer. Inspect the terminal error alongside the tool choices. |
+| Audit unavailable | The trace was missing, incompatible or failed replay or binding checks. Its recorded score stays visible. |
+
+For age, a match requires a full birth date. For measurements it requires a represented source with the benchmark code. The audit counts distinct source references delivered to requests that received a provider response. Code matches alone tell us nothing about the correct time window, aggregation, completeness or whether the agent used the record. Review the returned values and timestamps in the selected trace. This audit checks internal consistency against the saved trial. Source and answer-key verification remain separate capture checks.
 
 ## Inspect a result
 
