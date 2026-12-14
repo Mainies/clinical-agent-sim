@@ -358,3 +358,61 @@ test('calendar ordering preserves microseconds and equal instants across offsets
   const tie = {effectiveDateTime:'2100-01-01T11:00:00.0000020+01:00'};
   assert.deepEqual(f.observationOrder([early,late,tie]),[late,tie,early]);
 });
+
+test('medication overview preserves separate orders, preview search and linked event history', () => {
+  const order = id => ({resourceType:'MedicationRequest',id});
+  const event = id => ({resourceType:'MedicationAdministration',id});
+  const row = (r,fields=[]) => ({ref:f.resourceRef(r),title:'Same name',fields});
+  const oral = order('oral'), iv = order('iv'), doses = Array.from({length:21},(_,i)=>event('e'+i));
+  const medication_events = doses.map((r,i)=>({...row(r),status:i === 0 ? 'on-hold' : 'completed',order_ref:f.resourceRef(iv)}));
+  const medication_review = [
+    {...row(oral),linked_count:0,preview:null},
+    {...row(iv),linked_count:21,preview:medication_events[0]}
+  ];
+  const index = f.chartIndex({resources:[iv,oral,...doses.toReversed()],operations:{medication_review,medication_events}});
+  const {groups,linked} = f.medicationDirectory(index);
+  assert.deepEqual(groups.map(g => g.type),['medication_review','medication_events']);
+  assert.deepEqual(groups[0].entries.map(e => e.r.id),['oral','iv']);
+  assert.deepEqual(f.filterRows(groups[0].entries,'medication_review','on-hold').map(e=>e.r.id),['iv']);
+  assert.equal(linked.has(f.resourceRef(oral)),false);
+  const history = linked.get(f.resourceRef(iv));
+  const first = f.pageRows(history,0), middle = f.pageRows(history,first.next), last = f.pageRows(history,middle.next);
+  assert.deepEqual([...first.rows,...middle.rows,...last.rows].map(e => e.r.id),doses.map(r => r.id));
+  assert.equal(first.previous,null);
+  assert.equal(last.next,null);
+  assert.deepEqual(f.pageRows(history,last.previous),middle);
+  assert.equal(f.pageRows(history.slice(0,1),20).start,0);
+});
+
+test('a chart without orders keeps unlinked overview order and separate chronological events', () => {
+  const resources = ['a','b','c'].map(id=>({resourceType:'MedicationAdministration',id}));
+  const medication_events = resources.map(r=>({ref:f.resourceRef(r),title:r.id === 'c' ? 'Other' : 'Same',fields:[],order_ref:null}));
+  const medication_review = [medication_events[0],medication_events[2],medication_events[1]];
+  const {groups,linked} = f.medicationDirectory(f.chartIndex({resources,operations:{medication_review,medication_events}}));
+  assert.deepEqual(groups.map(g=>g.type),['unlinked','medication_events']);
+  assert.deepEqual(groups[0].entries.map(e=>e.r.id),['a','c','b']);
+  assert.deepEqual(groups[1].entries.map(e=>e.r.id),['a','b','c']);
+  assert.equal(linked.size,0);
+});
+
+test('missing or stale event rows leave original administration records available', () => {
+  const resources = ['a','b'].map(id=>({resourceType:'MedicationAdministration',id,meta:{versionId:'2'}}));
+  const rows = resources.map((r,i)=>({ref:f.resourceRef(r),title:'Same',fields:[],order_ref:null,version:i?'1':'2'}));
+  const {groups} = f.medicationDirectory(f.chartIndex({resources,operations:{medication_review:rows,medication_events:rows}}));
+  assert.equal(groups.find(g => g.type === 'medication_events').entries.length,1);
+  assert.equal(groups.find(g => g.type === 'MedicationAdministration').entries.length,2);
+});
+
+test('an obsolete preview cannot match a filter on the current order', () => {
+  const resources = [{resourceType:'MedicationRequest',id:'order'},
+    {resourceType:'MedicationAdministration',id:'dose',meta:{versionId:'2'}}];
+  const event = {ref:f.resourceRef(resources[1]),order_ref:f.resourceRef(resources[0]),
+    title:'Dose',fields:[],version:'2',status:'completed'};
+  const order = {ref:event.order_ref,title:'Order',fields:[],linked_count:1,
+    preview:{...event,version:'1',status:'on-hold'}};
+  const index = f.chartIndex({resources,operations:{medication_review:[order],medication_events:[event]}});
+  const rows = f.viewEntries(index,'medication_review');
+  assert.equal(rows[0].shared.medication_review.preview,null);
+  assert.equal(f.filterRows(rows,'medication_review','on-hold').length,0);
+  assert.equal(f.medicationDirectory(index).linked.get(order.ref).length,1);
+});

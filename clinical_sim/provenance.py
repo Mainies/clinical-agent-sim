@@ -130,8 +130,12 @@ class EvidenceLedger:
                 records = self.observations[number]
                 if page is not None:
                     scope = page['name'] + ('/' + page['query'] if page.get('query') else '')
+                    if page.get('order_ref'):
+                        scope = page['name'] + '[' + page['order_ref'] + ']/' + page['query']
                     self.view_totals[scope] = page['total']
-                    self.view_refs[scope].update(r['reference'] for r in records or [])
+                    # A medication preview cites a second source but delivers only one index row.
+                    visible = {r['reference'] for r in records or []}
+                    self.view_refs[scope].update(r['ref'] for r in page['rows'] if r['ref'] in visible)
                 self.see(view_origin(page) if page is not None else 'retrieved', records)
         elif kind == 'policy_decision':
             self.stage = 'decision'

@@ -200,3 +200,23 @@ dialog.agent-panel[hidden],.agent-panel [hidden]{display:none!important}
 .review-table .review-field + .review-field { margin-top:3px }
 .series-details { margin-top:6px; line-height:1.55 }
 .series-details summary { cursor:pointer }
+
+/* The order and its event history share the same full-width row group. */
+.med-pages:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 }
+.med-pages .review-count { margin:0 auto 0 0; font-size:13px }
+.med-pages button { padding:6px 12px; font-size:13px; color:#194e75; background:#fff; border:1px solid #b8cbd9; border-radius:4px }
+.med-pages button:hover:enabled { background:#eff6fc }
+.med-pages button:disabled { color:#697b87; border-color:#dce5ec; cursor:default }
+.med-orders > thead th:nth-child(2) { width:30% }
+.med-orders > tbody > tr > td { background:white }
+.med-orders > tbody > tr:has(+ tr > .med-history-cell) > td { border-bottom:0; padding-bottom:4px }
+.med-orders > tbody > tr > .med-history-cell { padding:0 10px 10px; text-align:right }
+.med-history { text-align:left; white-space:normal }
+.med-history > summary { width:fit-content; margin-left:auto; cursor:pointer; color:#194e75; font-weight:600; padding:4px 0 }
+.med-history[open] { border-left:3px solid #9ab8cd; background:#f5f9fc; padding:4px 12px 12px }
+.med-history[open] > summary { margin-left:0 }
+.med-history .review-table { background:white }
+.med-status { display:inline-block; margin:0 0 4px 8px; background:#eaf0f5; color:#27465e; border-radius:3px; padding:1px 6px; font-size:12px; vertical-align:middle }
+.med-absent { font-size:13px; color:#506574 }
+.med-orders strong.result-status { display:block }
+.chart-content .table-wrap.med-order-wrap { max-height:none }

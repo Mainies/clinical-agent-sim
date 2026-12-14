@@ -55,15 +55,24 @@ class ChartOperations(unittest.TestCase):
         self.assertEqual(meds[refs['o7']]['Route'], 'oral')
         self.assertEqual(meds[refs['o7']]['Linked events'], 'No linked administration in this snapshot')
         self.assertEqual(meds[refs['o2']]['Route'], 'IV')
-        self.assertEqual(meds[refs['o2']]['Linked events'], '1 completed')
-        self.assertEqual(meds[refs['o5']]['Linked events'], '2 not-done')
+        by_order = {row['ref']: row for row in views['medication_review']}
+        self.assertEqual(by_order[refs['o2']]['preview']['status'], 'completed')
+        self.assertEqual(by_order[refs['o5']]['linked_count'], 2)
+        self.assertEqual(by_order[refs['o5']]['preview']['status'], 'not-done')
         renal = [fields(r)['Result'] for r in views['lab_trends'] if r['title'] == 'Creatinine']
         self.assertEqual(renal[:4], ['138 umol/L', '161 umol/L', '184 umol/L', '112 umol/L'])
-        # A paged reader must reconstruct every row from exactly its declared sources.
+        # Event counts come from the pinned directory. Reconstruct the clinical
+        # fields from the declared reads and check counts in the paging tests.
         for name, rows in views.items():
             for row in rows:
                 subset = [records[k] for k in [row['ref'], *dependencies(name, row, records)]]
-                self.assertIn(row, build_operations(subset)[name])
+                rebuilt = next(r for r in build_operations(subset)[name] if r['ref'] == row['ref'])
+                if row.get('linked_count', 0) > 1:
+                    self.assertEqual(rebuilt['linked_count'], 1)
+                    self.assertEqual(rebuilt['preview'], row['preview'])
+                    self.assertEqual(rebuilt['title'], row['title'])
+                else:
+                    self.assertEqual(row, rebuilt)
 
     def test_absolute_or_identifier_only_requests_remain_unresolved(self):
         order = dict(resourceType='MedicationRequest', id='same', status='active')

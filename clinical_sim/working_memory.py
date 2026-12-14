@@ -41,7 +41,7 @@ class WorkingMemory:
             if 'view' in result:
                 view = result['view']
                 order = '' if 'query' in view else ', in reference order'
-                header = f"Action {action}. {len(refs)} of {view['total']} rows on this page{order}."
+                header = f"Action {action}. {len(view['rows'])} of {view['total']} rows on this page{order}."
             page = Page(action, result, root, cumulative, header)
             self.pages[fingerprint([name, arguments])] = page
             for link in links:

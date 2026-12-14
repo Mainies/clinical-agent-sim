@@ -40,14 +40,21 @@ VIEW = tool('clinical_view',
              'limit': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'default': 10}}, ['view'])['function']
 REVIEW = tool('chart_review',
               'Review recent_documents (dated directory, newest first, use fhir_read for bodies), '
-              'medication_review (orders and events, explicit links only, no link does not prove omission), '
-              'or lab_trends (grouped results, inspect units and times). Optional query matches a literal '
+              'medication_review (one row per order with one linked event preview, then unlinked events '
+              'showing one per exact display title before repeats for navigation only), '
+              'medication_events (all individual administrations including non-administration, '
+              'optional order_ref restricts to an exact MedicationRequest/id), '
+              'or lab_trends (grouped results, inspect units and times). '
+              'Linked counts describe the snapshot. A preview cannot establish the full course. '
+              'No link does not prove omission. Search MedicationStatement separately for history. '
+              'Optional query matches a literal '
               'substring ignoring case within a title, status, field label or value. It does not search '
               'document bodies. Totals refer to matching rows only. Continue with next_offset and the '
-              'same query. Read the cited sources for details.',
+              'same filters. Read the cited sources for details.',
               {**VIEW['parameters']['properties'],
                'view': {'type': 'string', 'enum': list(OPERATION_NAMES)},
-               'query': {'type': 'string', 'maxLength': QUERY_LIMIT}}, ['view'])['function']
+               'query': {'type': 'string', 'maxLength': QUERY_LIMIT},
+               'order_ref': {'type': 'string', 'pattern': '^MedicationRequest/[A-Za-z0-9.-]{1,64}$'}}, ['view'])['function']
 AVAILABLE = {**PRIMITIVES, 'clinical_view': VIEW, 'chart_review': REVIEW}
 VIEW_OUTPUT = {
     'type': 'object', 'required': ['http_status', 'view', 'sources'],
@@ -67,7 +74,8 @@ REVIEW_OUTPUT['required'].append('support_receipts')
 REVIEW_OUTPUT['properties']['support_receipts'] = REVIEW_OUTPUT['properties']['sources']
 REVIEW_OUTPUT['properties']['view']['required'].append('query')
 REVIEW_OUTPUT['properties']['view']['properties'].update(
-    name={'enum': list(OPERATION_NAMES)}, version={'const': REVIEW_VERSION}, query={'type': 'string'})
+    name={'enum': list(OPERATION_NAMES)}, version={'const': REVIEW_VERSION}, query={'type': 'string'},
+    order_ref={'type': 'string'})
 VIEW_SCHEMAS = {'clinical_view': VIEW_OUTPUT, 'chart_review': REVIEW_OUTPUT}
 
 OUTPUT = {'type': 'object', 'required': ['fhir', 'http_status', 'decoded_attachments'],

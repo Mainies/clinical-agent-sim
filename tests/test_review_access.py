@@ -52,7 +52,7 @@ class ReviewAccessTests(unittest.TestCase):
             self.access.execute('chart_review', dict(view='lab_trends', patient='other'))
         self.assertEqual(previous, len(self.access.audit))
 
-    def test_drift_in_off_page_linked_event_blocks_order_summary(self):
+    def test_drift_in_preview_event_blocks_order_summary(self):
         self.server[self.refs['m5-1']]['status'] = 'completed'
         with self.assertRaises(InfrastructureError):
             self.access.execute('chart_review', dict(view='medication_review', query='metformin', limit=1))
@@ -73,10 +73,13 @@ class ReviewAccessTests(unittest.TestCase):
             self.assertEqual(result['citations'], {self.refs['n9']: 'directory_only',
                                                    self.refs['o5']: 'view_only',
                                                    self.refs['m5-0']: 'chart_only'})
-            self.assertEqual(result['audit']['issues'], {'partial_views': 2})
+            self.assertEqual(result['audit']['issues'], {'partial_views': 1})
+            self.assertEqual(result['audit']['views']['medication_review/metformin'],
+                             dict(delivered=1, total=1))
             self.assertEqual(result['audit']['views']['recent_documents/ultrasound'],
                              dict(delivered=1, total=1))
-            self.assertNotIn('Medical hold continues', json.dumps(model.requests))
+            self.assertIn(self.refs['m5-1'], json.dumps(model.requests))
+            self.assertNotIn(self.refs['m5-0'], json.dumps(model.requests[3]['messages'][-1]))
             review_directory(log.directory)
 
         for mutation in ('missing', 'changed', 'url', 'filter'):

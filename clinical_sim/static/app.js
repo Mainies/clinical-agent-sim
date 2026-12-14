@@ -37,7 +37,7 @@ const ChartFormat = (() => {
     const populated = Object.keys(r).filter(k => k.startsWith('value') && r[k] !== undefined);
     if (!primary && populated.length) primary = `Value recorded as ${populated.join(', ')}; inspect FHIR for full details`;
     const components = (r.component || []).map(x => `${concept(x.code) || 'Component'}: ${value(x)}${x.interpretation?.length ? ' [' + x.interpretation.map(concept).join(', ') + ']' : ''}`);
-    return [primary, ...components].filter(Boolean).join('\n') || concept(r.dataAbsentReason) || 'Not reported';
+    return [primary, ...components].filter(Boolean).join('\n') || concept(r.dataAbsentReason) || (r.hasMember?.length ? 'Panel' : 'Not reported');
   }
   function timing(t) {
     if (!t) return '';
@@ -261,7 +261,7 @@ const ChartFormat = (() => {
     // A view is another way to inspect a source, never an independent record.
     const views = new Map();
     const viewNames = ['presentation','documentation','medication_administration'];
-    for (const name of [...viewNames,'recent_documents','medication_review','lab_trends']) {
+    for (const name of [...viewNames,'recent_documents','medication_review','medication_events','lab_trends']) {
       const directory = viewNames.includes(name) ? chart.views : chart.operations;
       for (const [position,row] of (directory?.[name] || []).entries()) {
         const source = resources.get(row.ref);
@@ -269,6 +269,13 @@ const ChartFormat = (() => {
         if (!views.has(row.ref)) views.set(row.ref,{});
         views.get(row.ref)[name] = {...row, position};
       }
+    }
+    // The preview must point to the same version-checked event the user can open.
+    // Search only that event, so a missing or stale preview cannot create a hit.
+    for (const {medication_review:order} of views.values()) {
+      if (!order?.preview) continue;
+      const event = views.get(order.preview.ref)?.medication_events;
+      order.preview = event && event.order_ref === order.ref && event.version === order.preview.version ? event : null;
     }
     const attachments = new Map();
     for (const a of chart.decoded_attachments || []) {
@@ -307,6 +314,17 @@ const ChartFormat = (() => {
       return {r, ref, section, label, detail, shared, context};
     });
   }
+  function panelLinks(row, byRef) {
+    const panel = row?.panel_members;
+    if (!panel) return [];
+    if (panel.version !== '1') return [{label:'Unsupported panel format. Inspect source.'}];
+    return panel.items.map(({ref, unavailable}) => {
+      const target = byRef.get(ref);
+      if (!target || target.r.resourceType !== 'Observation')
+        return {label:unavailable || 'Observation unavailable in this chart'};
+      return {ref, label:target.label + ' (' + ref + ')' + (target.r.status ? ' · ' + target.r.status : '')};
+    });
+  }
   function viewEntries(index, name) {
     return index.filter(e => e.shared[name]).sort((a,b) => a.shared[name].position - b.shared[name].position);
   }
@@ -324,7 +342,8 @@ const ChartFormat = (() => {
     return entries.filter(entry => {
       const row = entry.shared[name];
       if (!row) return fold(entry.label).includes(term);
-      return [row.title, row.status, ...row.fields.flatMap(f => [f.label,f.value])]
+      return [row,row.preview].filter(Boolean)
+        .flatMap(item => [item.title, item.status, ...item.fields.flatMap(f => [f.label,f.value])])
         .some(text => text && fold(text).includes(term));
     });
   }
@@ -340,6 +359,43 @@ const ChartFormat = (() => {
         .sort((a,b) => (a.shared.medication_administration?.position ?? Infinity)
           - (b.shared.medication_administration?.position ?? Infinity))
     }));
+  }
+  function medicationDirectory(index) {
+    const review = viewEntries(index,'medication_review');
+    const events = viewEntries(index,'medication_events');
+    const linked = new Map();
+    const unlinked = review.filter(e => e.r.resourceType === 'MedicationAdministration');
+    for (const entry of events) {
+      const ref = entry.shared.medication_events.order_ref;
+      if (!ref) continue;
+      if (!linked.has(ref)) linked.set(ref,[]);
+      linked.get(ref).push(entry);
+    }
+    const groups = medicationGroups(index);
+    const orders = review.filter(e => e.r.resourceType === 'MedicationRequest');
+    const current = events.length || orders.some(e => 'linked_count' in e.shared.medication_review);
+    if (!current) {
+      if (review.length) groups.unshift({type:'medication_review',label:'Order review',entries:review});
+      return {groups,linked,current:false};
+    }
+    // Preserve access to raw records if any shared row was absent or failed version checks.
+    const tabs = [];
+    if (orders.length) tabs.push({type:'medication_review',label:'Orders',entries:orders});
+    if (unlinked.length) tabs.push({type:'unlinked',label:'Without linked order',entries:unlinked});
+    if (events.length) tabs.push({type:'medication_events',label:'All events',entries:events});
+    for (const group of groups) {
+      if (group.type === 'MedicationRequest' && group.entries.length === orders.length) continue;
+      if (group.type === 'MedicationAdministration' && group.entries.length === events.length) continue;
+      if (group.type === 'MedicationRequest') group.label = 'Source orders';
+      if (group.entries.length) tabs.push(group);
+    }
+    return {groups:tabs,linked,current:true};
+  }
+  function pageRows(rows, offset, size = 10) {
+    const start = Math.min(Math.max(0,offset),Math.max(0,Math.floor((rows.length-1)/size)*size));
+    const end = Math.min(start+size,rows.length);
+    return {rows:rows.slice(start,end), start, end, total:rows.length,
+      previous:start ? Math.max(0,start-size) : null, next:end < rows.length ? end : null};
   }
   function searchChart(index, query) {
     const term = query.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -368,7 +424,7 @@ const ChartFormat = (() => {
     if (!['clinical_view','chart_review','presentation'].includes(event.name)) return null;
     const label = ({presentation:'Presentation', documentation:'Document directory',
       medication_administration:'Administration records', recent_documents:'Recent documents',
-      medication_review:'Order review', lab_trends:'Laboratory trends'})[event.name === 'presentation' ? 'presentation' : event.arguments?.view] || 'Chart view';
+      medication_review:'Order review', medication_events:'Administration events', lab_trends:'Laboratory trends'})[event.name === 'presentation' ? 'presentation' : event.arguments?.view] || 'Chart view';
     const page = event.result?.view;
     if (!page) return {label, detail:'Unavailable'};
     const count = page.rows.length;
@@ -379,7 +435,7 @@ const ChartFormat = (() => {
     encounterScope, visitReference, presentationGroups, scopeNotice,
     patientDetails, admissionDetails, isClinicalFinding, sections, resourceRef, title, referenceDetails,
     observedTime, observationOrder, timeAssurance, chartIndex, viewEntries, documents, medicationGroups,
-    searchChart, filterRows, patientMatches, citationLabel, viewActivity};
+    searchChart, filterRows, patientMatches, citationLabel, viewActivity, panelLinks, medicationDirectory, pageRows};
 })();
 if (typeof module !== 'undefined') module.exports = ChartFormat;
 
@@ -440,6 +496,17 @@ function rawButton(r) {
   button.addEventListener('click', () => openResource(resourceRef(r)));
   return button;
 }
+function appendPanelLinks(container, row) {
+  for (const member of ChartFormat.panelLinks(row, state.byRef)) {
+    const line = node('div','review-field','Panel member · ');
+    if (member.ref) {
+      const link = node('button','lab-name',member.label);
+      link.addEventListener('click', () => openResource(member.ref));
+      line.append(link);
+    } else line.append(member.label);
+    container.append(line);
+  }
+}
 function openResource(ref) {
   const r = state.chart?.resources.find(r => resourceRef(r) === ref);
   if (!r) { error('That citation does not match a resource displayed in this chart.'); return; }
@@ -449,6 +516,7 @@ function openResource(ref) {
   $('resource-title').dataset.ref = ref;
   $('source-raw').open = false;
   $('source-content').replaceChildren(node('p','small muted',ref),node('p','source-text',entry.detail || 'See the FHIR resource below.'));
+  appendPanelLinks($('source-content'), entry.shared.lab_trends);
   $('resource-json').textContent = JSON.stringify(r, null, 2);
   const preview = $('projection');
   preview.open = false;
@@ -603,7 +671,29 @@ function renderOverview(container, docs) {
 }
 // Ordering, grouping, and medication link evidence come from the shared operation.
 // Filtering only hides rows. Never recompute a count or infer a missing dose here.
-function filteredList(container, entries, name, label, draw) {
+function pagedList(container, entries, label, draw) {
+  const bar = node('div','med-pages'), body = node('div');
+  const count = node('span','review-count'), prev = node('button','','Previous'), next = node('button','','Next');
+  count.setAttribute('role','status');
+  bar.setAttribute('role','group');
+  bar.setAttribute('aria-label',label+' pages');
+  bar.append(count,prev,next);
+  container.append(bar,body);
+  function show(offset) {
+    const page = ChartFormat.pageRows(entries,offset);
+    bar.hidden = page.previous == null && page.next == null;
+    const range = page.start+1 === page.end ? page.end : `${page.start+1}–${page.end}`;
+    count.textContent = `${range} of ${page.total}`;
+    prev.disabled = page.previous == null;
+    next.disabled = page.next == null;
+    prev.onclick = () => { show(page.previous); (prev.disabled ? next : prev).focus(); };
+    next.onclick = () => { show(page.next); (next.disabled ? prev : next).focus(); };
+    body.replaceChildren();
+    draw(body,page.rows);
+  }
+  show(0);
+}
+function filteredList(container, entries, name, label, draw, paginate = false) {
   const bar = node('div','review-filter'), caption = node('label','',label);
   const input = node('input'), count = node('span','review-count'), body = node('div');
   input.type = 'search';
@@ -617,7 +707,8 @@ function filteredList(container, entries, name, label, draw) {
     const visible = filterRows(entries,name,input.value);
     count.textContent = `${visible.length} of ${entries.length} records`;
     body.replaceChildren();
-    if (visible.length) draw(body,visible);
+    if (visible.length && paginate) pagedList(body,visible,label,draw);
+    else if (visible.length) draw(body,visible);
     else body.append(node('p','empty-inline','No matching records. Clear the filter to see the full list.'));
   }
   input.addEventListener('input',update);
@@ -673,15 +764,84 @@ function reviewTable(container, entries, name) {
       else line.append(node('span','review-label',label+' '),document.createTextNode(value));
       target.append(line);
     }
+    appendPanelLinks(details, row);
     if (!clock.children.length) clock.textContent = '—';
   }
   wrap.append(table);
   container.append(wrap);
 }
+function medicationOrders(container, entries, linked) {
+  const wrap = node('div','table-wrap med-order-wrap'), table = node('table','review-table med-orders');
+  table.setAttribute('aria-label','Medication orders and linked events');
+  const head = table.createTHead().insertRow(), body = table.createTBody();
+  for (const label of ['Order','Directions','Linked event preview']) {
+    const th = node('th','',label);
+    th.scope = 'col';
+    head.append(th);
+  }
+  function source(cell,entry,name) {
+    const row = entry.shared[name], link = node('button','lab-name',viewTitle(entry,name));
+    link.setAttribute('aria-label','Open source record for '+link.textContent+' ('+entry.ref+')');
+    link.addEventListener('click',() => openResource(entry.ref));
+    cell.append(link);
+    if (row.status) cell.append(node('span','med-status',row.status));
+  }
+  function field(cell,label,value) {
+    const line = node('div','review-field');
+    line.append(node('span','review-label',label+' '),document.createTextNode(value));
+    cell.append(line);
+  }
+  for (const entry of entries) {
+    const row = entry.shared.medication_review, tr = body.insertRow();
+    const order = tr.insertCell(), directions = tr.insertCell(), event = tr.insertCell();
+    source(order,entry,'medication_review');
+    if (entry.r.doNotPerform === true) order.append(node('strong','result-status attention','Do not perform this order'));
+    for (const {label,value} of row.fields) {
+      if (label === 'Linked events' || (label === 'Do not perform' && entry.r.doNotPerform === true)) continue;
+      if (label === 'Encounter') {
+        const details = node('details','series-details');
+        details.append(node('summary','','Encounter'),node('div','',value));
+        order.append(details);
+      } else field(['Authored','Ordering','Intent'].includes(label) ? order : directions,label,value);
+    }
+    if (!directions.children.length) directions.textContent = '—';
+    const events = linked.get(entry.ref) || [];
+    if (row.linked_count === 0) {
+      event.append(node('span','med-absent','No linked event in this chart'));
+      continue;
+    }
+    const preview = state.byRef.get(row.preview?.ref);
+    if (preview?.shared.medication_events?.order_ref === entry.ref) {
+      source(event,preview,'medication_events');
+      const orderEncounter = row.fields.find(f => f.label === 'Encounter')?.value;
+      for (const {label,value} of preview.shared.medication_events.fields) {
+        if (label === 'Order link' || (label === 'Encounter' && value === orderEncounter)) continue;
+        field(event,label,value);
+      }
+    } else event.append(node('span','med-absent','Preview unavailable'));
+    if (events.length !== row.linked_count) {
+      event.append(node('p','result-status attention',`Showing ${events.length} of ${row.linked_count} linked records. Check source records.`));
+    }
+    if (!events.length) continue;
+    const history = node('details','med-history');
+    const toggle = node('summary','',`Event history (${events.length})`);
+    toggle.setAttribute('aria-label',`Event history (${events.length}) for ${row.title} (${entry.ref})`);
+    history.append(toggle);
+    // Render the history only when requested. Its pages use the shared event ordering.
+    history.addEventListener('toggle',() => {
+      if (!history.open || history.children.length > 1) return;
+      pagedList(history,events,row.title+' events',(target,rows) => reviewTable(target,rows,'medication_events'));
+    });
+    const expansion = body.insertRow().insertCell();
+    expansion.colSpan = 3;
+    expansion.className = 'med-history-cell';
+    expansion.append(history);
+  }
+  wrap.append(table);
+  container.append(wrap);
+}
 function renderMedications(container) {
-  const groups = medicationGroups(state.index);
-  const review = viewEntries(state.index,'medication_review');
-  if (review.length) groups.unshift({type:'medication_review',label:'Order review',entries:review});
+  const {groups,linked,current} = ChartFormat.medicationDirectory(state.index);
   const controls = node('div','medication-groups'), list = node('section','medication-list');
   controls.setAttribute('role','group');
   controls.setAttribute('aria-label','Medication record type');
@@ -690,9 +850,23 @@ function renderMedications(container) {
     state.medicationType = group.type;
     for (const button of controls.children) button.setAttribute('aria-pressed',String(button.value === group.type));
     list.replaceChildren(node('h3','medication-heading',group.label));
+    if (current && group.type === 'medication_review') {
+      list.append(node('p','medication-context','Each order shows one linked event where available. Open the history for other events. A missing link cannot establish whether a dose was given.'));
+      filteredList(list,group.entries,group.type,'Filter orders and previews',
+        (body,rows) => medicationOrders(body,rows,linked),true);
+      return;
+    }
+    if (group.type === 'medication_events' || group.type === 'unlinked') {
+      list.append(node('p','medication-context',group.type === 'unlinked'
+        ? 'No matching order link was found for these events. One event per recorded name appears first, then repeats. Identical names can refer to different treatments. Open All events for time order.'
+        : 'Sorted by recorded time where available. Check the event and status, including held and missed doses.'));
+      filteredList(list,group.entries,'medication_events','Filter events',
+        (body,rows) => reviewTable(body,rows,'medication_events'),true);
+      return;
+    }
     if (group.type === 'medication_review') {
       list.append(node('p','medication-context','Only explicit order links count. A missing link does not establish that a dose was withheld. Filtering hides rows but keeps the full chart counts.'));
-      filteredList(list,review,group.type,'Filter orders and events',(body,rows) => reviewTable(body,rows,group.type));
+      filteredList(list,group.entries,group.type,'Filter orders and events',(body,rows) => reviewTable(body,rows,group.type),true);
       return;
     }
     if (!group.entries.length) {
@@ -706,11 +880,11 @@ function renderMedications(container) {
     const name = entry => viewTitle(entry,'medication_administration');
     function display(filter) {
       body.replaceChildren();
-      for (const entry of group.entries) {
-        if (filter && name(entry) !== filter) continue;
-        body.append(entry.shared.medication_administration
+      const selected = group.entries.filter(entry => !filter || name(entry) === filter);
+      pagedList(body,selected,group.label,(target,rows) => {
+        for (const entry of rows) target.append(entry.shared.medication_administration
           ? viewCard(entry,'medication_administration') : recordCard(entry.r));
-      }
+      });
     }
     const names = [...new Set(group.entries.map(name))].sort((a,b) => a.localeCompare(b));
     if (names.length > 1) {
@@ -797,8 +971,10 @@ function renderAllResults(container, records) {
       const comments = (r.note || []).some(n => n.text && !n.text.startsWith('Source flag:'));
       if (comments) cell.append(node('p','result-status','Comment available'));
       if (multipleVisits) cell.append(node('p','result-status',visitReference(r) || 'No visit link recorded'));
-      const context = state.byRef.get(resourceRef(r))?.context;
-      row.append(cell, node('td','',value(r,context)), node('td','reference',referenceDetails(r) || '—'),
+      const entry = state.byRef.get(resourceRef(r)), context = entry?.context;
+      const result = node('td','',value(r,context));
+      appendPanelLinks(result, entry?.shared.lab_trends);
+      row.append(cell, result, node('td','reference',referenceDetails(r) || '—'),
         node('td','',observedTime(r,context) || 'Not recorded'));
       body.append(row);
     }

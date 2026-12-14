@@ -1,13 +1,14 @@
 """Pure projections over one complete, authorised chart snapshot.
 
-One row identifies one record. Order counts also depend on explicitly linked
-administrations. Call dependencies before rebuilding a page from verified reads.
+One row identifies one record. Order previews additionally identify one event.
+Linked counts describe membership of the pinned index, just like page totals.
 Neither ordering nor membership depends on server metadata or retrieval order.
 """
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from datetime import date, datetime, timezone
 import math
+import re
 
 from .clinical_views import (
     _EXT, _administration, _concept, _documentation, _finding, _quantity,
@@ -15,8 +16,8 @@ from .clinical_views import (
 )
 from .navigation import observation_categories
 
-VERSION = '2'
-OPERATION_NAMES = ('recent_documents', 'medication_review', 'lab_trends')
+VERSION = '4'
+OPERATION_NAMES = ('recent_documents', 'medication_review', 'medication_events', 'lab_trends')
 
 
 def _ref(record):
@@ -100,7 +101,7 @@ def _request(event):
     return event.get('request', {}).get('reference')
 
 
-def _order(record, events):
+def _order(record, summary):
     title = (_concept(record.get('medicationCodeableConcept', {}))
              or _reference(record.get('medicationReference', {})) or 'Medication order')
     pairs = [('Authored', record.get('authoredOn')), ('Intent', record.get('intent')),
@@ -117,8 +118,6 @@ def _order(record, events):
                 for bound in ('low', 'high'):
                     if bound in dose['doseRange']:
                         pairs.append(('Dose '+bound, _quantity(dose['doseRange'][bound])))
-    counts = Counter(event.get('status') or 'missing status' for event in events)
-    summary = ', '.join(f'{n} {status}' for status, n in sorted(counts.items()))
     pairs.append(('Linked events', summary or 'No linked administration in this snapshot'))
     return _row(record, title, pairs)
 
@@ -133,23 +132,62 @@ def _medication_links(records):
     return orders, linked
 
 
-def _medications(records):
+def _event_row(event, ref):
+    row = _administration(event)
+    _mark_precision(row, _event_time(event))
+    _field(row, 'Order link', ref or 'No resolved request in this snapshot')
+    if not ref and _request(event):
+        _field(row, 'Recorded request', _request(event))
+    _field(row, 'Encounter', _reference(event.get('context', {})))
+    return row
+
+
+def legacy_medications(records):
+    """Reconstruct the original interleaved order and event trace format (v2–3)."""
     orders, linked = _medication_links(records)
     rows = []
     for ref in [*sorted(orders, key=lambda k: (_calendar(orders[k].get('authoredOn')), k)), None]:
         if ref:
-            order = _order(orders[ref], linked[ref])
+            counts = Counter(event.get('status') or 'missing status' for event in linked[ref])
+            order = _order(orders[ref], ', '.join(f'{n} {status}' for status, n in sorted(counts.items())))
             _mark_precision(order, _calendar(orders[ref].get('authoredOn')))
             rows.append(order)
         for event in sorted(linked[ref], key=lambda e: (_event_time(e), _ref(e))):
-            row = _administration(event)
-            _mark_precision(row, _event_time(event))
-            _field(row, 'Order link', ref or 'No resolved request in this snapshot')
-            if not ref and _request(event):
-                _field(row, 'Recorded request', _request(event))
-            _field(row, 'Encounter', _reference(event.get('context', {})))
-            rows.append(row)
+            rows.append(_event_row(event, ref))
     return rows
+
+
+def medication_rows(records, *, pinned_counts=None):
+    """Show one verified example per order. Never extrapolate its status to other events.
+
+    When projecting a page from live reads only the selected preview is fetched.
+    Counts then come from the separately checked snapshot directory.
+    """
+    orders, linked = _medication_links(records)
+    events = sorted((e for group in linked.values() for e in group), key=lambda e: (_event_time(e), _ref(e)))
+    event_rows, first_by_title, repeats, previews = [], {}, [], {}
+    for event in events:
+        request = _request(event)
+        ref = request if request in orders else None
+        row = dict(_event_row(event, ref), order_ref=ref)
+        event_rows.append(row)
+        if ref:
+            previews.setdefault(ref, row)
+        elif row['title'] in first_by_title:
+            repeats.append(row)
+        else:
+            # Diversify the directory only. Every row retains its own identity,
+            # even when a label is missing or shared by different formulations.
+            first_by_title[row['title']] = row
+
+    overview = []
+    for ref, record in sorted(orders.items(), key=lambda pair: (_calendar(pair[1].get('authoredOn')), pair[0])):
+        count = len(linked[ref]) if pinned_counts is None else pinned_counts[ref]
+        label = f'Preview of 1 of {count} in this snapshot' if count else ''
+        order = _order(record, label)
+        _mark_precision(order, _calendar(record.get('authoredOn')))
+        overview.append(dict(order, linked_count=count, preview=previews.get(ref)))
+    return overview + list(first_by_title.values()) + repeats, event_rows
 
 
 def _series(record):
@@ -178,7 +216,33 @@ def _ranges(item):
                 yield 'Reference '+bound, _quantity(bounds[bound])
 
 
+def _panel_members(record, observations):
+    """One hop inside the pinned snapshot. Never resolve by display, URL or identifier."""
+    members = record.get('hasMember', [])
+    for item in members if isinstance(members, list) else [None]:
+        ref = item.get('reference') if isinstance(item, Mapping) else None
+        if not ref:
+            yield {'unavailable': 'No literal reference supplied'}
+        elif (not isinstance(ref, str) or ref in ('Observation/.', 'Observation/..')
+              or not re.fullmatch(r'Observation/[A-Za-z0-9.-]{1,64}', ref)):
+            yield {'unavailable': 'Unsupported reference format or resource type'}
+        elif ref == _ref(record):
+            yield {'unavailable': 'Panel references itself'}
+        elif ref not in observations:
+            yield {'unavailable': 'Observation unavailable in this chart'}
+        else:
+            yield {'ref': ref}
+
+
+def _panels(records):
+    observations = {_ref(r): r for r in records if r['resourceType'] == 'Observation'}
+    return {ref: list(_panel_members(record, observations))
+            for ref, record in observations.items()
+            if record.get('hasMember') and 'laboratory' in observation_categories(record)}
+
+
 def _labs(records):
+    panels = _panels(records)
     rows = []
     for record in records:
         if record['resourceType'] != 'Observation' or 'laboratory' not in observation_categories(record):
@@ -196,6 +260,8 @@ def _labs(records):
             pairs.extend((label+' '+k, v) for k, v in _ranges(part))
         pairs.extend(('Note', note.get('text')) for note in record.get('note', []))
         row = _row(record, title, pairs)
+        if row['ref'] in panels:
+            row['panel_members'] = {'version': '1', 'items': panels[row['ref']]}
         _mark_precision(row, key)
         rows.append((series, key, row['ref'], row))
     return [row for _, _, _, row in sorted(rows)]
@@ -205,20 +271,24 @@ def build_operations(records):
     records = list(_records(records))
     if len({_ref(r) for r in records}) != len(records):
         raise ValueError('Duplicate chart operation reference')
-    return dict(recent_documents=_documents(records), medication_review=_medications(records),
+    overview, events = medication_rows(records)
+    return dict(recent_documents=_documents(records), medication_review=overview, medication_events=events,
                 lab_trends=_labs(records))
 
 
 def dependency_index(records):
-    """Index explicit medication edges both ways, with empty lists for independent rows."""
-    _, linked = _medication_links(list(_records(records)))
+    """Orders verify the displayed preview. Event pages verify their linked order."""
+    records = list(_records(records))
+    _, linked = _medication_links(records)
     index = defaultdict(list)
     for request, events in linked.items():
         if request:
+            index[request].append(_ref(min(events, key=lambda e: (_event_time(e), _ref(e)))))
             for event in events:
                 ref = _ref(event)
-                index[request].append(ref)
                 index[ref].append(request)
+    for panel, members in _panels(records).items():
+        index[panel] = list(dict.fromkeys(m['ref'] for m in members if 'ref' in m))
     return index
 
 
@@ -226,6 +296,6 @@ def dependencies(name, row, records):
     """Additional reads for this row, determined from the complete pinned snapshot."""
     if name not in OPERATION_NAMES:
         raise ValueError('Unknown chart operation')
-    if name != 'medication_review':
+    if name not in ('medication_review', 'medication_events', 'lab_trends'):
         return []
     return sorted(dependency_index(records)[row['ref']])

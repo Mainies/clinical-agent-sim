@@ -66,21 +66,22 @@ def check_decisions(events, serial):
                     'Terminal answer differs from policy')
 
 
-def require_projection_version(entry, current):
+def require_projection_version(entry, current, *, replayable=()):
     # The preset has its own version. Its output schema pins the actual page format.
     recorded = entry['output_schema']['properties']['view']['properties']['version']['const']
-    require(recorded == current,
+    require(recorded == current or recorded in replayable,
             f'Chart projection version {recorded} differs from version {current}. '
             'Replay this trace with the original checkout that produced it.')
+    return recorded
 
 
 def check_review(event, opening):
     entry = opening['capabilities'][event['name']]
-    require_projection_version(entry, review_access.VERSION)
+    version = require_projection_version(entry, review_access.VERSION, replayable=('2', '3'))
     require(not (entry['fixed'].keys() & event['arguments'].keys()), 'Overridden review preset')
     arguments = {**entry['fixed'], **event['arguments']}
     try:
-        page, refs = review_access.select(opening['view_index']['chart_review'], arguments)
+        page, refs = review_access.select(opening['view_index']['chart_review'], arguments, version=version)
         reads = event['http']
         require(len(reads) == len(refs), 'Missing or extra chart review reads')
         for read, ref in zip(reads, refs, strict=True):
