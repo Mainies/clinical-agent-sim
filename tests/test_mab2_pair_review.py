@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from scripts.mab2_pair_review import Review, flags
+from scripts.mab2_pair_review import Review, comparison_points, flags
 import test_mab2_trial as fixture
 
 
@@ -63,6 +63,17 @@ class TaskReviewTests(unittest.TestCase):
         self.assertIn("task2_0", gained)
         self.assertNotIn("task2_1", gained)
         self.assertIn("4 questions shown", self.r.index(show="all"))
+
+    def test_responses_api_keeps_instructions_and_delivered_output(self):
+        payload = {
+            "instructions": "Synthetic opening",
+            "input": [{"type": "function_call_output", "call_id": "x", "output": "<result>"}],
+        }
+        events = [{"kind": "model_request", "call": 1, "payload": payload}]
+        self.assertEqual(comparison_points(events), [("opening messages", payload)])
+        _, turns = self.r.turns(events)
+        self.assertIn("Synthetic opening", turns[0])
+        self.assertIn("&lt;result&gt;", turns[0])
 
     def test_side_by_side_actual_request_and_trace_binding(self):
         for arm in ("original", "adapted"):

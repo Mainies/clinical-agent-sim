@@ -80,13 +80,20 @@ def tool_signature(call):
     return fn.get("name"), args
 
 
+def request_messages(payload):
+    """Keep both native Chat Completions messages and Responses input items intact."""
+    if "messages" in payload:
+        return payload["messages"]
+    return {"instructions": payload["instructions"], "input": payload["input"]}
+
+
 def comparison_points(events):
     """Compare content, ignoring run IDs, provider call IDs and elapsed time."""
     points = []
     for event in events:
         kind = event["kind"]
         if kind == "model_request" and event["call"] == 1:
-            points.append(("opening messages", event["payload"]["messages"]))
+            points.append(("opening messages", request_messages(event["payload"])))
         elif kind == "policy_decision":
             decision = event["decision"]
             calls = decision.get("tool_calls") if isinstance(decision, dict) else None
@@ -431,7 +438,7 @@ class Review:
                 turns.append([])
                 turns[-1].append(
                     "<details><summary>Messages sent to model</summary>"
-                    + code(e["payload"].get("messages", []))
+                    + code(request_messages(e["payload"]))
                     + "</details>"
                 )
             if not turns:
