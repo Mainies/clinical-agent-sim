@@ -80,7 +80,7 @@ class PanelTests(unittest.TestCase):
         result['support_receipts'] = []
         entry = deepcopy(Profile.load(ROOT / 'config/focused.json').registry().entries['chart_review'])
         schema = entry['output_schema']['properties']['view']['properties']['version']
-        self.assertEqual(schema['const'], '4')
+        self.assertEqual(schema['const'], '5')
         opening = dict(capabilities={'chart_review': entry}, view_index={'chart_review': index},
                        view_base=self.access.base)
         event = dict(name='chart_review', arguments=QUERY, result=result,

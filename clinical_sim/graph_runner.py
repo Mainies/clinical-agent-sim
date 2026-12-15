@@ -21,6 +21,7 @@ from .harness import (AgentPolicy, BudgetController, ChartGateway, Limits, Model
 from .rendering import ObservationRenderer
 from .working_memory import WorkingMemory
 from .review_access import index_for
+from . import observation_search
 from .view_access import membership
 from .fhir_access import InfrastructureError, ToolInputError
 from .mcp_client import chart_session
@@ -112,6 +113,8 @@ async def _run(engine, access, config, question, log, model):
     view_index = membership(list(access.expected.values())) if 'clinical_view' in operations else None
     if 'chart_review' in operations:
         view_index = dict(view_index or {}, chart_review=index_for(list(access.expected.values())))
+    if observation_search.NAME in operations:
+        view_index = dict(view_index or {}, observation_search=observation_search.index_for(access.expected.values()))
     log.emit('started', mode='agent', context_receipts=1, snapshot_versions=versions,
              view_index=view_index, view_base=access.base if view_index is not None else None, initial_records=initial,
              opening_sha256=digest(opening), instructions_sha256=digest(state['messages'][0]['content']),

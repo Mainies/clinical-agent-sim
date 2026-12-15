@@ -16,20 +16,42 @@ def parameters(arguments):
     return name, offset, limit
 
 
-def page_result(name, offset, total, records):
+def _targets(rows):
+    return {row['ref']: row['medication_source']['ref'] for row in rows if row.get('medication_source')}
+
+
+def _support(refs, targets):
+    return list(dict.fromkeys(targets[ref] for ref in refs if ref in targets))
+
+
+def page_result(name, offset, total, records, *, version=VERSION, projection=None):
     """Also used offline to check a page against its recorded, validated reads."""
-    rows = build_views(records)[name]
-    if len(rows) != len(records):
+    rows = build_views(records, version=version)[name]
+    refs = [row['ref'] for row in rows]
+    targets = _targets(rows)
+    if projection is not None and version == VERSION:
+        pinned = projection.get('medication_targets')
+        if not isinstance(pinned, dict):
+            raise InfrastructureError('Clinical view is missing its medication index')
+        if targets != {ref: pinned[ref] for ref in refs if ref in pinned}:
+            raise InfrastructureError('Clinical view medication links differ from pinned membership')
+    receipts = [receipt for record in records for receipt in record_ids(resources({'fhir': record}))]
+    if [receipt['reference'] for receipt in receipts] != refs + _support(refs, targets):
         raise ValueError('A source did not project into the requested view')
     end = offset + len(rows)
-    page = dict(name=name, version=VERSION, offset=offset, total=total,
+    page = dict(name=name, version=version, offset=offset, total=total,
                 next_offset=end if end < total else None, rows=rows)
-    sources = [receipt for record in records for receipt in record_ids(resources({'fhir': record}))]
-    return dict(http_status=200, view=page, sources=sources)
+    result = dict(http_status=200, view=page, sources=receipts[:len(rows)])
+    if version == VERSION:
+        result['support_receipts'] = receipts[len(rows):]
+    return result
 
 
 def membership(records):
-    return {key: [row['ref'] for row in rows] for key, rows in build_views(records).items()}
+    views = build_views(records)
+    index = {key: [row['ref'] for row in rows] for key, rows in views.items()}
+    index['medication_targets'] = _targets(views['medication_administration'])
+    return index
 
 
 def read_page(access, arguments, timeout):
@@ -41,8 +63,10 @@ def read_page(access, arguments, timeout):
     index = access.view_index[name]
     if offset > len(index):
         raise ToolInputError('Offset exceeds the number of rows in this view')
-    records = read_sources(access, index[offset:offset + limit], timeout)
-    return page_result(name, offset, len(index), records)
+    refs = index[offset:offset + limit]
+    support = _support(refs, access.view_index['medication_targets'])
+    records = read_sources(access, refs + support, timeout)
+    return page_result(name, offset, len(index), records, projection=access.view_index)
 
 
 def read_sources(access, references, timeout):

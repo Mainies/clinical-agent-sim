@@ -220,3 +220,15 @@ dialog.agent-panel[hidden],.agent-panel [hidden]{display:none!important}
 .med-absent { font-size:13px; color:#506574 }
 .med-orders strong.result-status { display:block }
 .chart-content .table-wrap.med-order-wrap { max-height:none }
+
+.series-search {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));
+  align-items:end;
+  gap:10px 14px;
+  margin:10px 0;
+}
+.series-search label { min-width:0; margin:0 }
+.series-search label:first-child { grid-column:1/-1 }
+.series-search :is(input,select) { margin:4px 0 0; height:36px; font-size:13px }
+.series-search + p { line-height:1.5 }

@@ -1,11 +1,12 @@
-"""Small, record-local indexes over already authorised FHIR R4 resources.
+"""Small indexes over already authorised FHIR R4 resources.
 
-Each row points back to one original resource. These views never resolve a reference,
-fetch an attachment, infer a dose, or interpret record order as a clinical timeline.
+Each row points back to one original resource. A medication label can additionally
+depend on one exact Medication reference in the same snapshot.
 """
 import json
+import re
 
-VERSION = '2'
+VERSION = '3'
 VIEW_NAMES = ('presentation', 'documentation', 'medication_administration')
 _LOCAL = 'https://clinical-agent-sim.invalid/fhir/'
 _EXT = _LOCAL + 'StructureDefinition/'
@@ -192,9 +193,71 @@ def _event_text(record):
             yield row['event_txt']
 
 
-def _administration(record):
-    title = (_concept(record.get('medicationCodeableConcept', {}))
-             or _reference(record.get('medicationReference', {})) or 'Medication event')
+def medication_index(records):
+    """Accept only addressable, exact relative references inside this publication."""
+    targets = {}
+    for resource in records:
+        if resource.get('resourceType') != 'Medication':
+            continue
+        identity = resource.get('id')
+        if (not isinstance(identity, str) or identity in ('.', '..')
+                or not re.fullmatch(r'[A-Za-z0-9.-]{1,64}', identity)):
+            continue
+        ref = 'Medication/' + identity
+        if ref in targets:
+            raise ValueError('Duplicate Medication resource reference')
+        targets[ref] = resource
+    return targets
+
+
+def medication_target(record, targets):
+    reference = record.get('medicationReference', {})
+    ref = reference.get('reference')
+    if isinstance(ref, str) and reference.get('type', 'Medication') == 'Medication':
+        return targets.get(ref)
+
+
+def _medication_row(record, fallback, pairs, targets):
+    """Keep the recorded label visible even when the linked definition differs."""
+    reference = record.get('medicationReference', {})
+    inline = _concept(record.get('medicationCodeableConcept', {}))
+    title = inline or _reference(reference) or fallback
+    if targets is None or 'medicationReference' not in record:
+        # Historical clinical v2 and chart review v2–4 used record-local titles.
+        return _row(record, title, pairs)
+    target = medication_target(record, targets)
+    if target is None:
+        return _row(record, title + ' (unresolved medication reference)', pairs)
+
+    linked = _concept(target.get('code', {}))
+    details = []
+    # A literal reference selects the definition. Compare business identifiers
+    # only within the same explicit namespace, without copying their values.
+    identifier = reference.get('identifier', {})
+    if identifier.get('system') and identifier.get('value'):
+        same_system = [item['value'] for item in target.get('identifier', [])
+                       if item.get('system') == identifier['system'] and item.get('value')]
+        if same_system and identifier['value'] not in same_system:
+            details.append(('Caution', 'Medication identifier differs from the referenced definition. Verify identity.'))
+    if inline:
+        details.append(('Caution', 'Both an inline medicine and a reference are present. Inspect both sources.'))
+        details.append(('Referenced medicine', linked))
+    elif linked:
+        title = linked
+    if not linked:
+        details.append(('Caution', 'Referenced Medication has no recorded name or code.'))
+    if target.get('modifierExtension') or target.get('status') == 'entered-in-error':
+        details.append(('Caution', 'Inspect the referenced Medication status and modifiers before interpretation.'))
+    if reference.get('display') and reference['display'] != title:
+        details.append(('Differing reference display', reference['display']))
+    row = _row(record, title, [*details, *pairs])
+    row['medication_source'] = {'ref': reference['reference']}
+    if version := target.get('meta', {}).get('versionId'):
+        row['medication_source']['version'] = version
+    return row
+
+
+def _administration(record, targets=None):
     events = list(_event_text(record))
     pairs = [('Event', event) for event in events]
     pairs.extend(('Status reason', _concept(reason)) for reason in record.get('statusReason', []))
@@ -212,11 +275,13 @@ def _administration(record):
     if ratio := dosage.get('rateRatio'):
         parts = [_quantity(ratio.get(k, {})) for k in ('numerator', 'denominator')]
         pairs.append(('Rate', ' / '.join(parts)))
-    return _row(record, title, [*pairs, *_times(record)])
+    return _medication_row(record, 'Medication event', [*pairs, *_times(record)], targets)
 
 
-def build_views(records: list[dict]) -> dict:
+def build_views(records: list[dict], *, version=VERSION) -> dict:
     """Stable reference order supports paging across independently fetched records."""
+    records = list(records)
+    targets = medication_index(records) if version == VERSION else None
     views = {name: [] for name in VIEW_NAMES}
     seen = set()
     for record in records:
@@ -226,7 +291,7 @@ def build_views(records: list[dict]) -> dict:
         elif kind in ('DocumentReference', 'DiagnosticReport'):
             name, row = 'documentation', _documentation(record)
         elif kind == 'MedicationAdministration':
-            name, row = 'medication_administration', _administration(record)
+            name, row = 'medication_administration', _administration(record, targets)
         else:
             continue
         if row is None:

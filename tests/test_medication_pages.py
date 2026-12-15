@@ -11,7 +11,7 @@ from clinical_sim.fhir_access import FhirAccess, InfrastructureError, ToolInputE
 from clinical_sim.graph_runner import ConsultationEngine
 from clinical_sim.harness import Profile
 from clinical_sim.review_access import index_for, select
-from clinical_sim.trace_review import TraceError, check_review, review_directory
+from clinical_sim.trace_review import TraceError, check_review, check_view, review_directory
 from test_agent import FakeModel, answer, call
 
 
@@ -35,6 +35,17 @@ def event(identity, title='Example', request=ORDER, status='completed'):
     return row
 
 
+def linked(row, reference='Medication/m', **fields):
+    row.pop('medicationCodeableConcept')
+    row['medicationReference'] = dict(reference=reference, **fields)
+    return row
+
+
+def medicine(identity='m', label='StudyAlpha'):
+    return dict(resourceType='Medication', id=identity,
+                code=dict(coding=[dict(system='urn:example', code=identity, display=label)]))
+
+
 def fixture(records):
     records = [dict(resourceType='Patient', id='p'), *records]
     server = {r['resourceType'] + '/' + r['id']: deepcopy(r) for r in records}
@@ -51,6 +62,111 @@ def fixture(records):
 
 
 class MedicationPages(unittest.TestCase):
+    def test_reference_resolution_preserves_membership_and_nonadministrations(self):
+        for third in [event('c', 'StudyAlpha'), linked(event('c')), linked(event('c'), display='StudyAlpha')]:
+            records = [medicine(), order(), event('a', 'StudyAlpha'), event('b', 'StudyAlpha'), third,
+                       event('d', 'StudyAlpha', status='not-done'), event('e', 'StudyBeta')]
+            access, _, _ = fixture(records)
+            rows = access.execute('chart_review', dict(DETAIL, query='studyalpha'))['view']['rows']
+            self.assertEqual([r['status'] for r in rows], ['completed'] * 3 + ['not-done'])
+            browser = build_operations([dict(r, meta={'versionId': '9'}) for r in records])
+            self.assertEqual(rows, browser['medication_events'][:4])
+
+    def test_order_preview_reads_each_independent_definition_once(self):
+        records = [medicine(), medicine('b', 'StudyBeta'), linked(order(), 'Medication/b'),
+                   linked(event('a')), linked(event('b'))]
+        access, server, reads = fixture(records)
+        page = access.execute('chart_review', dict(OVERVIEW, query='StudyAlpha'))
+        row, = page['view']['rows']
+        self.assertEqual((row['title'], row['preview']['title']), ('StudyBeta', 'StudyAlpha'))
+        self.assertEqual(row['preview']['medication_source'], dict(ref='Medication/m', version='9'))
+        self.assertCountEqual(reads, [ORDER, EVENT+'a', 'Medication/m', 'Medication/b'])
+        self.assertCountEqual([s['reference'] for s in page['support_receipts']], ['Medication/m', 'Medication/b'])
+        for tool, args in [('chart_review', DETAIL), ('clinical_view', dict(view='medication_administration'))]:
+            reads.clear()
+            page = access.execute(tool, args)
+            self.assertEqual(reads.count('Medication/m'), 1)
+            self.assertNotIn('Medication/b', reads)
+            self.assertEqual([s['reference'] for s in page['sources']], [EVENT+'a', EVENT+'b'])
+        server['Medication/m']['code']['text'] = 'Changed after cutoff'
+        for tool, args in [('chart_review', OVERVIEW), ('clinical_view', dict(view='medication_administration'))]:
+            with self.assertRaises(InfrastructureError):
+                access.execute(tool, args)
+        self.assertNotIn('Changed after cutoff', str(access.audit))
+
+    def test_unsupported_links_stay_unresolved_and_disagreement_remains_visible(self):
+        refs = ['Medication/m/_history/1', 'https://outside.invalid/Medication/m', 'Medication/absent', '#m']
+        records = [medicine(), linked(event('a', request=None), display='Recorded name'),
+                   *(linked(event(str(i), request=None), ref) for i, ref in enumerate(refs))]
+        access, _, reads = fixture(records)
+        rows = access.execute('chart_review', dict(view='medication_events'))['view']['rows']
+        matched, = [r for r in rows if 'medication_source' in r]
+        self.assertEqual(matched['title'], 'StudyAlpha')
+        self.assertIn(dict(label='Differing reference display', value='Recorded name'), matched['fields'])
+        self.assertEqual(sum('unresolved' in r['title'] for r in rows), len(refs))
+        self.assertEqual(set(reads) - {r['ref'] for r in rows}, {'Medication/m'})
+
+    def test_only_comparable_disagreeing_business_identifiers_warn(self):
+        target = medicine()
+        target['identifier'] = [dict(system='urn:one', value='id-on-target')]
+        for system, value, warning in [('urn:one', 'id-on-event', True), ('urn:two', 'id-on-event', False),
+                                       ('urn:one', 'id-on-target', False)]:
+            record = linked(event('a', request=None), identifier=dict(system=system, value=value))
+            access, _, _ = fixture([target, record])
+            row, = access.execute('chart_review', dict(view='medication_events'))['view']['rows']
+            self.assertEqual('Medication identifier differs' in str(row), warning)
+            self.assertNotIn('id-on-', str(row))
+
+    def test_mcp_support_replay_and_source_credit(self):
+        profile = Profile.load(ROOT / 'config/chart-review.json')
+        for tool, args in [('chart_review', dict(DETAIL, query='StudyAlpha')),
+                           ('clinical_view', dict(view='medication_administration'))]:
+            access, _, _ = fixture([medicine(), order(), linked(event('a'))])
+            model = FakeModel([call(tool, args), answer(f'[{EVENT}a] [Medication/m]')])
+            with TemporaryDirectory() as folder:
+                events = []
+                log = RunLog(folder, events.append)
+                result = ConsultationEngine(profile, transport='inprocess').run(
+                    access, ModelConfig(api_key='fixture'), 'Which medicine?', log, model=model)
+                self.assertEqual(result['citations'], {EVENT+'a': 'view_only', 'Medication/m': 'chart_only'})
+                self.assertIn('StudyAlpha', str(model.requests[-1]))
+                self.assertNotIn('support_receipts', str(model.requests[-1]))
+                review_directory(log.directory)
+                opening = next(e for e in events if e['kind'] == 'started')
+                exchange = next(e for e in events if e['kind'] == 'tool_result')
+                check = check_view if tool == 'clinical_view' else check_review
+                check(exchange, opening)
+                exchange['http'] = [r for r in exchange['http'] if r['body']['resourceType'] != 'Medication']
+                with self.assertRaises(TraceError):
+                    check(exchange, opening)
+
+    def test_record_local_clinical_v2_and_review_v4_replay(self):
+        from clinical_sim.evidence import resources
+        from clinical_sim.provenance import record_ids
+
+        record = linked(event('a', request=None))
+        ref = EVENT+'a'
+        row = dict(ref=ref, title='Medication/m', status='completed', fields=[])
+        receipt = record_ids(resources({'fhir': record}))
+        profile = Profile.load(ROOT / 'config/chart-review.json')
+        for tool, view, version in [('clinical_view', 'medication_administration', '2'),
+                                    ('chart_review', 'medication_events', '4')]:
+            entry = deepcopy(profile.registry().entries[tool])
+            entry['output_schema']['properties']['view']['properties']['version']['const'] = version
+            page = dict(name=view, version=version, offset=0, total=1, next_offset=None, rows=[row])
+            result = dict(http_status=200, view=page, sources=receipt)
+            index = {view: [ref]}
+            if tool == 'chart_review':
+                prior = dict(row, order_ref=None, fields=[dict(label='Order link',
+                                                              value='No resolved request in this snapshot')])
+                page.update(query='', rows=[prior])
+                index = {'chart_review': {view: [dict(row=prior, dependencies=[])]}}
+                result['support_receipts'] = []
+            opening = dict(capabilities={tool: entry}, view_index=index, view_base='local')
+            exchange = dict(name=tool, arguments=dict(view=view), result=result,
+                            http=[dict(method='GET', status=200, url='local/'+ref, body=record)])
+            (check_review if tool == 'chart_review' else check_view)(exchange, opening)
+
     def test_fanout_is_bounded_and_drift_is_checked_when_page_opens(self):
         for count in (1, 1000):
             access, server, reads = fixture([order(), *(event(f'e{i:04}') for i in reversed(range(count)))])

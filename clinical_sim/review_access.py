@@ -47,8 +47,12 @@ def verify_preview_membership(index, selected):
         if row['ref'].startswith('MedicationRequest/'):
             events = linked[row['ref']]
             preview = events[0] if events else None
+            dependencies = {preview['ref']} if preview else set()
+            for displayed in (row, preview):
+                if displayed and displayed.get('medication_source'):
+                    dependencies.add(displayed['medication_source']['ref'])
             if (row.get('linked_count') != len(events) or row.get('preview') != preview
-                    or item['dependencies'] != ([preview['ref']] if preview else [])):
+                    or item['dependencies'] != sorted(dependencies)):
                 raise InfrastructureError('Medication preview differs from pinned event membership')
 
 
@@ -63,7 +67,7 @@ def select(index, arguments, *, version=VERSION):
     query = query.strip().casefold()
     order = arguments.get('order_ref')
     if 'order_ref' in arguments and (
-            name != 'medication_events' or version != VERSION or not isinstance(order, str)
+            name != 'medication_events' or version not in ('4', VERSION) or not isinstance(order, str)
             or not re.fullmatch(r'MedicationRequest/[A-Za-z0-9.\-]{1,64}', order)
             or not any(item['row']['ref'] == order for item in index['medication_review'])):
         raise ToolInputError('Use a chart MedicationRequest/id as order_ref only with medication_events')
@@ -72,7 +76,7 @@ def select(index, arguments, *, version=VERSION):
     if offset > len(matching):
         raise ToolInputError('Offset exceeds the number of matching rows')
     selected = matching[offset:offset+limit]
-    if version == VERSION and name == 'medication_review':
+    if version in ('4', VERSION) and name == 'medication_review':
         verify_preview_membership(index, selected)
     refs = [item['row']['ref'] for item in selected]
     reads = list(dict.fromkeys(refs + [ref for item in selected for ref in item['dependencies']]))
@@ -88,6 +92,8 @@ def without_version(row):
     stripped = {k: v for k, v in row.items() if k != 'version'}
     if row.get('preview'):
         stripped['preview'] = without_version(row['preview'])
+    if row.get('medication_source'):
+        stripped['medication_source'] = without_version(row['medication_source'])
     return stripped
 
 
@@ -96,9 +102,9 @@ def project_page(page, records):
         if page['version'] in ('2', '3'):
             return legacy_medications(records)
         counts = {row['ref']: row['linked_count'] for row in page['rows'] if 'linked_count' in row}
-        return medication_rows(records, pinned_counts=counts)[0]
+        return medication_rows(records, pinned_counts=counts, version=page['version'])[0]
     if page['name'] == 'medication_events':
-        return medication_rows(records)[1]
+        return medication_rows(records, version=page['version'])[1]
     return build_operations(records)[page['name']]
 
 

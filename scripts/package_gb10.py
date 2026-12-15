@@ -8,6 +8,10 @@ import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = [
+    'docs/GB10_RETRIEVAL.md', 'config/clinical-search.json', 'scripts/fetch_hapi_server.py',
+    'scripts/gb10_retrieval.py', 'scripts/gb10_retrieval_trial.py', 'scripts/gb10_retrieval_fixed.py',
+    'scripts/gb10_retrieval_report.py', 'scripts/study1_fhir_probe.py', 'scripts/study1_retrieval.py',
+    'scripts/retrieval_conditions.py', 'clinical_sim/static/series.js',
     'requirements.lock.txt', 'config/compact.json', 'config/context-pilot.json', 'config/shared-views.json', 'scripts/gb10.sh',
     'scripts/gb10_fhir.py', 'scripts/gb10_server.py', 'scripts/serve_medgemma.sh', 'docs/GB10.md', 'docs/BENCHMARKS.md',
     'scripts/gb10_seal.py', 'scripts/seal_candidate.py', 'tests/test_seal_candidate.py', 'docs/SEAL_CANDIDATES.md',
@@ -30,7 +34,7 @@ FILES = [
     'app consolidate followup mab2_au mab2_au_export mab2_au_mapping mab2_au_tasks mab2_chart mab2_retrieval '
     'mab2_trial mab2_trial_grade speech synthea task_skills view_compare view_eval view_expansion view_results '
     '__init__ agent api_smoke convert benchmarks capabilities consult events evidence fhir_access gemma_output graph_runner '
-    'harness mab2 mab2_compare mab2_mcp mab2_report mab2_budget mab2_sweep mab2_patient_audit mab2_reader offline_reader mab2_trace mab2_upstream mcp_client mcp_server medgemma navigation navigation_script provenance rendering snapshot trace_review working_memory clinical_time clinical_views view_access review_access chart_operations'
+    'harness mab2 mab2_compare mab2_mcp mab2_report mab2_budget mab2_sweep mab2_patient_audit mab2_reader offline_reader mab2_trace mab2_upstream mcp_client mcp_server medgemma navigation navigation_script provenance rendering snapshot trace_review observation_search working_memory clinical_time clinical_views view_access review_access chart_operations'
 ).split()]
 
 HEADER = r"""#!/usr/bin/env bash

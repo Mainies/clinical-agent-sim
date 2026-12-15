@@ -178,6 +178,34 @@ case "${1:-help}" in
         echo "Launched worker $!. Check the log for startup and completion."
         printf 'tail -f %q\n' "$log"
         ;;
+    retrieval)
+        shift
+        runner="$envs/retrieval/bin/python"
+        case "${1:-help}" in
+            setup)
+                [[ $# == 1 ]] || fail 'Usage: bash scripts/gb10.sh retrieval setup'
+                prepare_uv
+                venv retrieval 3.12 -r requirements.lock.txt
+                [[ -x "$envs/hub/bin/python" ]] || venv hub 3.12 'huggingface-hub>=1,<2'
+                need docker
+                image vllm "${VLLM_IMAGE:-vllm/vllm-openai:latest-aarch64}"
+                if ! "$runner" -B -m scripts.gb10_retrieval verify-war; then
+                    "$runner" -B scripts/fetch_hapi_server.py
+                    "$runner" -B -m scripts.gb10_retrieval verify-war
+                fi
+                "$runner" -B -c 'from scripts.study1_fhir_probe import prepare_java; prepare_java()'
+                [[ -s "$state/model.ready" ]] || download model
+                "$envs/hub/bin/python" -B scripts/gb10_seal.py "$root" --size e4b --download-only
+                exec "$runner" -B -m scripts.gb10_retrieval --root "$root" verify-models ;;
+            help|-h|--help)
+                echo 'bash scripts/gb10.sh retrieval {setup|check|run --trial NAME [--pilot] [--size e4b|26b|both]|resume --trial NAME|report --trial NAME}'
+                echo 'See docs/GB10_RETRIEVAL.md. A managed run replaces this checkout’s model server.'
+                exit 0 ;;
+        esac
+        [[ -x "$runner" ]] || fail 'Run bash scripts/gb10.sh retrieval setup first'
+        unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy OPENAI_API_KEY CLINICAL_MODEL_API_KEY
+        export NO_PROXY='*' no_proxy='*' LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false
+        exec "$runner" -Bu -m scripts.gb10_retrieval --root "$root" "$@" ;;
     mab2-au)
         shift
         au="$envs/mab2-au/bin/python"
@@ -247,6 +275,7 @@ case "${1:-help}" in
         bench status ;;
     help|-h|--help)
         echo 'bash scripts/gb10.sh {status|setup|login|model|clinseek-assets|serve|probe|fhir|worker|medagentbench|ehr|pilot|clinseek}'
+        echo 'bash scripts/gb10.sh retrieval {setup|check|run|resume|report}  (docs/GB10_RETRIEVAL.md)'
         echo 'bash scripts/gb10.sh seal [--package /private/path/seal-id-candidate]  (docs/SEAL_CANDIDATES.md)'
         echo 'bash scripts/gb10.sh budget [--resume DIRECTORY]  (background, replaces managed model server as needed)'
         echo 'bash scripts/gb10.sh mab2-au {setup|prepare|check|view|validate|run|grade|review} [--full]  (docs/GB10_MAB2_AU.md)'

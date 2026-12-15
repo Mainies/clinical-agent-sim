@@ -266,6 +266,12 @@ const ChartFormat = (() => {
       for (const [position,row] of (directory?.[name] || []).entries()) {
         const source = resources.get(row.ref);
         if (!source || (row.version != null && row.version !== source.meta?.versionId)) continue;
+        if (row.medication_source) {
+          const {ref, version} = row.medication_source;
+          const target = resources.get(ref);
+          if (target?.resourceType !== 'Medication' || source.medicationReference?.reference !== ref ||
+              (version != null && version !== target.meta?.versionId)) continue;
+        }
         if (!views.has(row.ref)) views.set(row.ref,{});
         views.get(row.ref)[name] = {...row, position};
       }
@@ -288,11 +294,22 @@ const ChartFormat = (() => {
       const metadata = chart.record_context?.[ref];
       const context = metadata && metadata.version === r.meta?.versionId ? metadata : {};
       const section = chart.sections?.[ref] || legacySection(r);
-      const med = resources.get(r.medicationReference?.reference);
-      const label = concept(r.medicationCodeableConcept) || concept(med?.code) || r.medicationReference?.display || title(r);
       const shared = views.get(ref) || {};
+      const medication = shared.medication_events || shared.medication_administration || shared.medication_review;
+      // A rejected projection must never be rebuilt from a different target version.
+      // Direct lookup is only for resource types without a shared projection, or legacy charts.
+      const hasMedicationProjection = (r.resourceType === 'MedicationAdministration' ||
+          r.resourceType === 'MedicationRequest') && (chart.operations || chart.views);
+      const med = hasMedicationProjection ? null : resources.get(r.medicationReference?.reference);
+      const label = medication?.title || concept(r.medicationCodeableConcept) ||
+        (med?.resourceType === 'Medication' && concept(med.code)) || r.medicationReference?.display || title(r);
       // Keep the view's explicit distinction between event and documentation clocks.
       const sourceRows = viewNames.map(name => shared[name]).filter(Boolean);
+      if (medication && !sourceRows.includes(medication)) {
+        // Directory counts and inferred link absence describe the index, not this source.
+        const fields = medication.fields.filter(f => !['Linked events','Order link'].includes(f.label));
+        sourceRows.push({...medication,fields});
+      }
       const hasOffsets = sourceRows.some(row => row.fields.some(f => f.label.endsWith(' offset')));
       const lines = recordLines(r,{includeOffsets:!hasOffsets,context}).slice(1).filter(line => line !== 'Status: unknown');
       const text = (attachments.get(ref) || []).join('\n\n');
@@ -421,10 +438,10 @@ const ChartFormat = (() => {
       unknown:'Evidence access unknown'})[status] || 'Evidence access unknown';
   }
   function viewActivity(event) {
-    if (!['clinical_view','chart_review','presentation'].includes(event.name)) return null;
-    const label = ({presentation:'Presentation', documentation:'Document directory',
+    if (!['clinical_view','chart_review','presentation','observation_search'].includes(event.name)) return null;
+    const label = ({presentation:'Presentation', documentation:'Document directory', observation_search:'Observation history',
       medication_administration:'Administration records', recent_documents:'Recent documents',
-      medication_review:'Order review', medication_events:'Administration events', lab_trends:'Laboratory trends'})[event.name === 'presentation' ? 'presentation' : event.arguments?.view] || 'Chart view';
+      medication_review:'Order review', medication_events:'Administration events', lab_trends:'Laboratory trends'})[event.arguments?.view || event.name] || 'Chart view';
     const page = event.result?.view;
     if (!page) return {label, detail:'Unavailable'};
     const count = page.rows.length;
@@ -479,8 +496,7 @@ function referenceButton(ref) {
 }
 function recordCard(r) {
   const wrap = node('section', 'chart-section'), heading = node('div', 'section-heading');
-  const med = r.medicationReference ? state.chart.resources.find(x => resourceRef(x) === r.medicationReference.reference) : null;
-  const displayTitle = r.resourceType === 'Encounter' ? ($('encounter-tab-label').textContent === 'Admission' ? 'Hospital admission' : 'Visit') : concept(r.medicationCodeableConcept) || concept(med?.code) || title(r);
+  const displayTitle = r.resourceType === 'Encounter' ? ($('encounter-tab-label').textContent === 'Admission' ? 'Hospital admission' : 'Visit') : state.byRef.get(resourceRef(r))?.label || title(r);
   heading.append(node('h3', '', displayTitle), rawButton(r));
   wrap.append(heading);
   // Storage types and placeholder FHIR statuses belong in the source record.
@@ -516,6 +532,12 @@ function openResource(ref) {
   $('resource-title').dataset.ref = ref;
   $('source-raw').open = false;
   $('source-content').replaceChildren(node('p','small muted',ref),node('p','source-text',entry.detail || 'See the FHIR resource below.'));
+  const medication = entry.shared.medication_events || entry.shared.medication_administration || entry.shared.medication_review;
+  if (medication?.medication_source) {
+    const line = node('p','review-field','Medication definition · ');
+    line.append(referenceButton({reference:medication.medication_source.ref}));
+    $('source-content').append(line);
+  }
   appendPanelLinks($('source-content'), entry.shared.lab_trends);
   $('resource-json').textContent = JSON.stringify(r, null, 2);
   const preview = $('projection');
@@ -909,25 +931,35 @@ function renderMedications(container) {
 }
 function renderResults(container, records) {
   const trends = viewEntries(state.index,'lab_trends');
-  if (!trends.length) return renderAllResults(container,records);
+  const choices = state.status.observation_search ? ObservationHistory.choices(state.chart.resources) : [];
+  if (!trends.length && !choices.length) return renderAllResults(container,records);
   const controls = node('div','medication-groups'), body = node('section');
   controls.setAttribute('role','group');
   controls.setAttribute('aria-label','Result display');
   const all = node('button','',`All results (${records.length})`);
   const labs = node('button','',`Laboratory trends (${trends.length})`);
-  controls.append(all,labs);
+  const history = node('button','','Observation history');
+  controls.append(all);
+  if (trends.length) controls.append(labs);
+  if (choices.length) controls.append(history);
   container.append(controls,body);
-  function select(showLabs) {
-    all.setAttribute('aria-pressed',String(!showLabs));
-    labs.setAttribute('aria-pressed',String(showLabs));
+  function select(button) {
+    for (const item of controls.children) item.setAttribute('aria-pressed',String(item === button));
     body.replaceChildren();
-    if (!showLabs) return renderAllResults(body,records);
+    if (button === all) return renderAllResults(body,records);
+    if (button === history) {
+      const case_id = state.loadedCase;
+      return ObservationHistory.mount(body, choices, {
+        node, openResource,
+        sourceFor: ref => state.byRef.get(ref)?.r,
+        search: query => api('/api/observations', {case_id, query})
+      });
+    }
     body.append(node('p','medication-context','Grouped by recorded test and unit where available. Compare dates, units and result status before interpreting a change.'));
     filteredList(body,trends,'lab_trends','Filter laboratory results',(target,rows) => reviewTable(target,rows,'lab_trends'));
   }
-  all.addEventListener('click',() => select(false));
-  labs.addEventListener('click',() => select(true));
-  select(false);
+  for (const button of controls.children) button.addEventListener('click', () => select(button));
+  select(all);
 }
 function renderAllResults(container, records) {
   if (!records.length) {

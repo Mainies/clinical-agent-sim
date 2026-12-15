@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import review_access
+from . import observation_search, review_access
 from .fhir_access import InfrastructureError, ToolInputError
 from .working_memory import WorkingMemory
 from .view_access import VERSION as VIEW_VERSION, page_result, parameters
@@ -75,19 +75,29 @@ def require_projection_version(entry, current, *, replayable=()):
     return recorded
 
 
+def verified_bodies(event, opening, refs):
+    """Only exact, ordered GET receipts may back a page, including supporting reads."""
+    reads = event['http']
+    require(len(reads) == len(refs), 'Missing or extra page reads')
+    for read, ref in zip(reads, refs, strict=True):
+        require(read['method'] == 'GET' and read['status'] == 200, 'Invalid page read')
+        if opening.get('view_base'):
+            require(read['url'] == opening['view_base'] + '/' + ref, 'Page read URL mismatch')
+        else:
+            # Early clinical view traces recorded just the path suffix.
+            require(urlsplit(read['url']).path.endswith('/' + ref), 'Clinical view read path mismatch')
+    return [read['body'] for read in reads]
+
+
 def check_review(event, opening):
     entry = opening['capabilities'][event['name']]
-    version = require_projection_version(entry, review_access.VERSION, replayable=('2', '3'))
+    version = require_projection_version(entry, review_access.VERSION, replayable=('2', '3', '4'))
     require(not (entry['fixed'].keys() & event['arguments'].keys()), 'Overridden review preset')
     arguments = {**entry['fixed'], **event['arguments']}
     try:
         page, refs = review_access.select(opening['view_index']['chart_review'], arguments, version=version)
-        reads = event['http']
-        require(len(reads) == len(refs), 'Missing or extra chart review reads')
-        for read, ref in zip(reads, refs, strict=True):
-            require(read['method'] == 'GET' and read['status'] == 200 and
-                    read['url'] == opening['view_base'] + '/' + ref, 'Invalid chart review read')
-        expected = review_access.page_result(page, refs, [read['body'] for read in reads])
+        require(opening.get('view_base'), 'Missing chart review base')
+        expected = review_access.page_result(page, refs, verified_bodies(event, opening, refs))
     except (InfrastructureError, ToolInputError) as error:
         raise TraceError('Cannot reconstruct chart review page') from error
     require(expected == event['result'], 'Chart review differs from source records')
@@ -95,23 +105,35 @@ def check_review(event, opening):
 
 def check_view(event, opening):
     entry = opening['capabilities'][event['name']]
-    require_projection_version(entry, VIEW_VERSION)
+    version = require_projection_version(entry, VIEW_VERSION, replayable=('2',))
     require(not (entry['fixed'].keys() & event['arguments'].keys()), 'Overridden view preset')
     name, offset, limit = parameters({**entry['fixed'], **event['arguments']})
     index = opening['view_index'][name]
     reads = event['http']
-    require(all(item['method'] == 'GET' and item['status'] == 200 for item in reads),
-            'Invalid clinical view reads')
-    expected = page_result(name, offset, len(index), [item['body'] for item in reads])
+    try:
+        expected = page_result(name, offset, len(index), [item['body'] for item in reads],
+                               version=version, projection=opening['view_index'])
+    except (InfrastructureError, ValueError) as error:
+        raise TraceError('Cannot reconstruct clinical view') from error
     require(offset <= len(index) and [row['reference'] for row in expected['sources']] == index[offset:offset+limit],
             'Clinical view differs from pinned membership')
-    for read, source in zip(reads, expected['sources'], strict=True):
-        suffix = '/' + source['reference']
-        if opening.get('view_base'):
-            require(read['url'] == opening['view_base'] + suffix, 'Clinical view read URL mismatch')
-        else:
-            require(urlsplit(read['url']).path.endswith(suffix), 'Clinical view read path mismatch')
+    receipts = expected['sources'] + expected.get('support_receipts', [])
+    verified_bodies(event, opening, [source['reference'] for source in receipts])
     require(expected == event['result'], 'Clinical view differs from source records')
+
+
+def check_series(event, opening):
+    entry = opening['capabilities'][event['name']]
+    require_projection_version(entry, observation_search.VERSION)
+    require(not (entry['fixed'].keys() & event['arguments'].keys()), 'Overridden series preset')
+    arguments = {**entry['fixed'], **event['arguments']}
+    try:
+        page, refs = observation_search.select(opening['view_index'][observation_search.NAME], arguments)
+        require(opening.get('view_base'), 'Missing observation search base')
+        expected = observation_search.page_result(page, verified_bodies(event, opening, refs))
+    except (ToolInputError, InfrastructureError) as error:
+        raise TraceError('Cannot reconstruct observation page') from error
+    require(expected == event['result'], 'Observation page differs from source records')
 
 
 def check_projection(event, action, renderer):
@@ -210,6 +232,8 @@ def _review(events):
             require(number == pending_action, 'Unmatched tool event')
             action = actions[number]
             require(all(event[k] == action[k] for k in ('turn','tool_call_id','name')), 'Tool correlation mismatch')
+            if kind in ('tool_result', 'tool_failure'):
+                action['http_reads'] = len(event.get('http', []))
             if kind == 'observation':
                 require(action['outcome'] != 'pending', 'Observation without result')
                 message = event['observation']
@@ -254,7 +278,10 @@ def _review(events):
                         check_view(event, opening)
                     elif action['operation'] == 'chart_review':
                         check_review(event, opening)
+                    elif action['operation'] == observation_search.NAME:
+                        check_series(event, opening)
                 action['header'] = header
+                action['recalled_from'] = recalled
                 action.update(outcome=outcome, resources=len(event['resources']), index=event['resources'], result=result)
         elif kind == 'model_request':
             number = event['call']
@@ -317,10 +344,21 @@ def _review(events):
     for number, action in actions.items():
         has_evidence = (action['observation'] == 'prepared' and action['outcome'] == 'success'
                         and bool(action['acknowledged_calls']) and bool(action['represented']))
-        summary.append(dict(action=number, turn=action['turn'], outcome=action['outcome'],
-                            retrieved_resources=action['resources'], represented_resources=action['represented'],
-                            observation=action['observation'],
-                            response_calls=action['acknowledged_calls'], evidence_in_request=has_evidence))
+        # Only expose a registered operation. A rejected name may be arbitrary model text.
+        capability = opening['capabilities'].get(action['name']) if opening else None
+        row = dict(action=number, turn=action['turn'], outcome=action['outcome'],
+                   operation=capability['operation'] if capability else None,
+                   http_reads=action.get('http_reads'), recalled_from=action.get('recalled_from'),
+                   retrieved_resources=action['resources'], represented_resources=action['represented'],
+                   observation=action['observation'], response_calls=action['acknowledged_calls'],
+                   evidence_in_request=has_evidence,
+                   evidence_at_answer=(bool(has_evidence and len(requests) in action['acknowledged_calls'])
+                                       if serial and end['status'] == 'completed' else None))
+        page = action.get('result', {}).get('view')
+        if page:
+            row['page'] = {k: page[k] for k in ('offset', 'total', 'next_offset', 'tie_before', 'tie_after',
+                                                'time_uncertain_count', 'status_uncertain_count') if k in page}
+        summary.append(row)
     return dict(trace_version=version, status=end['status'], stop_reason=end['stop_reason'],
                 model_calls=len(requests), actions=summary, audit=end.get('audit') if version == VERSION else None)
 

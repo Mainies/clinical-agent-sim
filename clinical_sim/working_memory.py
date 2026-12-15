@@ -42,6 +42,13 @@ class WorkingMemory:
                 view = result['view']
                 order = '' if 'query' in view else ', in reference order'
                 header = f"Action {action}. {len(view['rows'])} of {view['total']} rows on this page{order}."
+                if view['name'] == 'observation_search':
+                    if view['time_uncertain_count']:
+                        header += ' Some coded records lack a comparable instant. Time bounds exclude those rows.'
+                    if view['status_uncertain_count']:
+                        header += ' Status is uncertain for some coded records.'
+                    if view['tie_before'] or view['tie_after']:
+                        header += ' Equal event times span pages.'
             page = Page(action, result, root, cumulative, header)
             self.pages[fingerprint([name, arguments])] = page
             for link in links:

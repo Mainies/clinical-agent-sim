@@ -2,6 +2,47 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const f = require('../clinical_sim/static/app.js');
 
+test('medication definition drives shared and global labels only for matching versions', () => {
+  const med = {resourceType:'Medication', id:'m', code:{text:'StudyAlpha'}, meta:{versionId:'7'}};
+  const dose = {resourceType:'MedicationAdministration', id:'d', medicationReference:{reference:'Medication/m'},
+    status:'completed', meta:{versionId:'2'}};
+  const row = {ref:f.resourceRef(dose), title:'StudyAlpha', version:'2', fields:[],
+    medication_source:{ref:f.resourceRef(med), version:'7'}};
+  const chart = {resources:[med,dose], operations:{medication_events:[row]}};
+  const index = f.chartIndex(chart);
+  const events = f.viewEntries(index,'medication_events');
+  assert.deepEqual(f.filterRows(events,'medication_events','StudyAlpha').map(e=>e.ref), [row.ref]);
+  assert.ok(f.searchChart(index,'StudyAlpha').some(e=>e.ref===row.ref));
+  row.medication_source.version = '6';
+  row.title = 'Stale name';
+  const stale = f.chartIndex(chart);
+  assert.equal(f.viewEntries(stale,'medication_events').length,0);
+  assert.equal(f.searchChart(stale,'Stale name').length,0);
+  assert.deepEqual(f.searchChart(stale,'StudyAlpha').map(e=>e.ref), ['Medication/m']);
+});
+
+test('order search and source details retain disagreement without adopting a newer target', () => {
+  const med = {resourceType:'Medication', id:'m', code:{text:'StudyAlpha'}, meta:{versionId:'2'}};
+  const order = {resourceType:'MedicationRequest', id:'o', meta:{versionId:'1'},
+    medicationReference:{reference:'Medication/m',display:'Alternate'}};
+  const row = {ref:f.resourceRef(order), title:'StudyAlpha', version:'1',
+    fields:[{label:'Differing reference display',value:'Alternate'}],
+    medication_source:{ref:f.resourceRef(med), version:'2'}};
+  const chart = {resources:[med,order], operations:{medication_review:[row]}};
+  const index = f.chartIndex(chart);
+  const hits = f.searchChart(index,'Alternate');
+  assert.deepEqual(hits.map(e=>e.ref), [row.ref]);
+  assert.match(hits[0].detail,/Differing reference display: Alternate/);
+  assert.deepEqual(f.filterRows(f.viewEntries(index,'medication_review'),'medication_review','Alternate')
+    .map(e=>e.ref), [row.ref]);
+  med.meta.versionId = '3';
+  med.code.text = 'New Alpha';
+  const stale = f.chartIndex(chart);
+  assert.deepEqual(f.searchChart(stale,'New Alpha').map(e=>e.ref), ['Medication/m']);
+  assert.equal(f.searchChart(stale,'StudyAlpha').length,0);
+  assert.equal(f.viewEntries(stale,'medication_review').length,0);
+});
+
 test('zero, false, comparator and units are preserved', () => {
   assert.equal(f.value({valueQuantity:{value:0,unit:'mg/L',comparator:'<'}}), '<0 mg/L');
   assert.equal(f.value({valueBoolean:false}), 'false');

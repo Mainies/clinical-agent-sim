@@ -18,7 +18,7 @@ import time
 import urllib.parse
 
 from .agent import ModelConfig, QUESTIONS, RunLog, run_connection_check
-from .fhir_access import FhirAccess, InfrastructureError, get_json
+from .fhir_access import FhirAccess, InfrastructureError, ToolInputError, get_json
 from .convert import write_json
 from .speech import transcribe, SpeechError, MAX_AUDIO_BYTES, AUDIO_TYPES
 
@@ -33,6 +33,7 @@ class Workspace:
         from .harness import Profile
         self.engine = engine or ConsultationEngine(Profile.load(ROOT / 'config/compact.json'))
         self.profile = self.engine.profile
+        self.observation_search = 'observation_search' in self.profile.tools
         self.task_engines = {}
         for task, profile in task_profiles(self.profile, task_skills).items():
             engine_for_task = copy.copy(self.engine)
@@ -110,13 +111,24 @@ class Workspace:
                 raise
             return self.status()
 
+    def search_observations(self, data):
+        """Use the same snapshot, search contract and verified reads as MCP."""
+        if not self.observation_search or set(data) != {'case_id', 'query'}:
+            raise ValueError('Observation search unavailable')
+        with self.lock:
+            if data['case_id'] != self.selected_case:
+                raise ValueError('Selected case changed. Refresh the chart.')
+            access = self.access(data['case_id'])
+        result = access.execute('observation_search', data['query'])
+        return result['view']
+
     def status(self):
         limits = self.profile.limits
         with self.lock:
             return {"patient_reference": self.patient, "model": self.config.public(),
                     "model_choices": list(self.connections), "chart_only": self.chart_only, "followups": not self.chart_only,
                     "agent_runtime": {"orchestrator": "langgraph", "tool_protocol": "mcp", "transport": self.engine.transport},
-                    "selected_case":self.selected_case,
+                    "selected_case":self.selected_case, "observation_search":self.observation_search,
                     "cases":[{'id':v['id'],'label':v['label']} for v in self.catalog.values()],
                     "questions": QUESTIONS, "guided_tasks": list(self.task_engines), "default_task":'summary' if self.snapshot_info else 'differential', "active_run": self.active,
                     "runs": [{"id": identity, "mode": run["mode"], "result": run["result"]}
@@ -340,6 +352,7 @@ def make_handler(workspace):
                 files = {"/": ("index.html", "text/html; charset=utf-8"),
                          "/markdown-it.min.js": ("markdown-it.min.js", "text/javascript; charset=utf-8"),
                          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                         "/series.js": ("series.js", "text/javascript; charset=utf-8"),
                          "/voice.js": ("voice.js", "text/javascript; charset=utf-8"),
                          "/style.css": ("style.css", "text/css; charset=utf-8")}
                 if parsed.path in files:
@@ -354,7 +367,7 @@ def make_handler(workspace):
         def do_POST(self):
             if not self.allowed(mutation=True):
                 return self.send(403, {"error": "Use the local workspace page"})
-            if workspace.chart_only and self.path != '/api/case':
+            if workspace.chart_only and self.path not in ('/api/case', '/api/observations'):
                 return self.send(403, {'error': 'This cohort is for chart review only'})
             if self.path == '/api/speech/transcribe':
                 try:
@@ -383,6 +396,8 @@ def make_handler(workspace):
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise ValueError("Expected a JSON object")
+                if self.path == '/api/observations':
+                    return self.send(200, workspace.search_observations(data))
                 if self.path == "/api/model/select":
                     return self.send(200, workspace.select_model(data.get("model")))
                 if self.path == "/api/model":
@@ -394,7 +409,9 @@ def make_handler(workspace):
                 if self.path == '/api/case':
                     return self.send(200,workspace.select_case(data.get('case_id')))
                 return self.send(404, {"error": "Not found"})
-            except (ValueError, KeyError) as error:
+            except InfrastructureError:
+                return self.send(503, {"error": "Could not verify results. Refresh the chart and try again."})
+            except (ValueError, KeyError, ToolInputError) as error:
                 return self.send(400, {"error": str(error)})
 
     return Handler

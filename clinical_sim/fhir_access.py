@@ -147,6 +147,7 @@ class FhirAccess:
         self.audit = []
         self.view_index = None
         self.review_index = None
+        self.observation_index = None
 
     def _validate_resource(self, resource):
         relative = f"{resource.get('resourceType')}/{resource.get('id')}"
@@ -161,6 +162,13 @@ class FhirAccess:
     def execute(self, name, arguments, timeout=20):
         if not isinstance(arguments, dict):
             raise ToolInputError("Tool arguments must be an object")
+        if name == 'observation_search':
+            from . import observation_search
+            from .view_access import read_sources
+            if self.observation_index is None:
+                self.observation_index = observation_search.index_for(self.expected.values())
+            page, refs = observation_search.select(self.observation_index, arguments)
+            return observation_search.page_result(page, read_sources(self, refs, timeout))
         if name == 'chart_review':
             from .review_access import read_page
             return read_page(self, arguments, timeout)

@@ -12,11 +12,12 @@ import re
 
 from .clinical_views import (
     _EXT, _administration, _concept, _documentation, _finding, _quantity,
-    _reference, _row, _times, record_qualifiers,
+    _medication_row, _reference, _row, _times, medication_index, medication_target,
+    record_qualifiers,
 )
 from .navigation import observation_categories
 
-VERSION = '4'
+VERSION = '5'
 OPERATION_NAMES = ('recent_documents', 'medication_review', 'medication_events', 'lab_trends')
 
 
@@ -101,9 +102,7 @@ def _request(event):
     return event.get('request', {}).get('reference')
 
 
-def _order(record, summary):
-    title = (_concept(record.get('medicationCodeableConcept', {}))
-             or _reference(record.get('medicationReference', {})) or 'Medication order')
+def _order(record, summary, targets=None):
     pairs = [('Authored', record.get('authoredOn')), ('Intent', record.get('intent')),
              ('Do not perform', record_qualifiers(record).get('do_not_perform')),
              ('Encounter', _reference(record.get('encounter', {})))]
@@ -119,7 +118,7 @@ def _order(record, summary):
                     if bound in dose['doseRange']:
                         pairs.append(('Dose '+bound, _quantity(dose['doseRange'][bound])))
     pairs.append(('Linked events', summary or 'No linked administration in this snapshot'))
-    return _row(record, title, pairs)
+    return _medication_row(record, 'Medication order', pairs, targets)
 
 
 def _medication_links(records):
@@ -132,8 +131,8 @@ def _medication_links(records):
     return orders, linked
 
 
-def _event_row(event, ref):
-    row = _administration(event)
+def _event_row(event, ref, targets=None):
+    row = _administration(event, targets)
     _mark_precision(row, _event_time(event))
     _field(row, 'Order link', ref or 'No resolved request in this snapshot')
     if not ref and _request(event):
@@ -157,19 +156,20 @@ def legacy_medications(records):
     return rows
 
 
-def medication_rows(records, *, pinned_counts=None):
+def medication_rows(records, *, pinned_counts=None, version=VERSION):
     """Show one verified example per order. Never extrapolate its status to other events.
 
     When projecting a page from live reads only the selected preview is fetched.
     Counts then come from the separately checked snapshot directory.
     """
+    targets = medication_index(records) if version == VERSION else None
     orders, linked = _medication_links(records)
     events = sorted((e for group in linked.values() for e in group), key=lambda e: (_event_time(e), _ref(e)))
     event_rows, first_by_title, repeats, previews = [], {}, [], {}
     for event in events:
         request = _request(event)
         ref = request if request in orders else None
-        row = dict(_event_row(event, ref), order_ref=ref)
+        row = dict(_event_row(event, ref, targets), order_ref=ref)
         event_rows.append(row)
         if ref:
             previews.setdefault(ref, row)
@@ -184,7 +184,7 @@ def medication_rows(records, *, pinned_counts=None):
     for ref, record in sorted(orders.items(), key=lambda pair: (_calendar(pair[1].get('authoredOn')), pair[0])):
         count = len(linked[ref]) if pinned_counts is None else pinned_counts[ref]
         label = f'Preview of 1 of {count} in this snapshot' if count else ''
-        order = _order(record, label)
+        order = _order(record, label, targets)
         _mark_precision(order, _calendar(record.get('authoredOn')))
         overview.append(dict(order, linked_count=count, preview=previews.get(ref)))
     return overview + list(first_by_title.values()) + repeats, event_rows
@@ -277,13 +277,22 @@ def build_operations(records):
 
 
 def dependency_index(records):
-    """Orders verify the displayed preview. Event pages verify their linked order."""
+    """Verify the preview, linked order and definitions of displayed medicines."""
     records = list(_records(records))
+    targets = medication_index(records)
     _, linked = _medication_links(records)
     index = defaultdict(list)
+    for record in records:
+        if record['resourceType'] in ('MedicationRequest', 'MedicationAdministration'):
+            if target := medication_target(record, targets):
+                index[_ref(record)].append(_ref(target))
     for request, events in linked.items():
         if request:
-            index[request].append(_ref(min(events, key=lambda e: (_event_time(e), _ref(e)))))
+            preview = _ref(min(events, key=lambda e: (_event_time(e), _ref(e))))
+            index[request].append(preview)
+            for target in index[preview]:
+                if target not in index[request]:
+                    index[request].append(target)
             for event in events:
                 ref = _ref(event)
                 index[ref].append(request)

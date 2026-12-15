@@ -45,6 +45,7 @@ class EvidenceLedger:
         self.view_pages = {}
         self.view_totals = {}
         self.view_refs = defaultdict(set)
+        self.uncertain_searches = set()
         self.last_origins = {}
 
     def see(self, origin, records):
@@ -129,7 +130,14 @@ class EvidenceLedger:
                 page = self.view_pages.get(number)
                 records = self.observations[number]
                 if page is not None:
-                    scope = page['name'] + ('/' + page['query'] if page.get('query') else '')
+                    query = page.get('query')
+                    if page['name'] == 'observation_search':
+                        from .observation_search import coverage_key
+                        if ((page['time_uncertain_count'] and ('start' in query or 'end' in query)) or
+                                (page['status_uncertain_count'] and query.get('status') not in (None, 'unknown'))):
+                            self.uncertain_searches.add(coverage_key(query))
+                        query = coverage_key(query)
+                    scope = page['name'] + ('/' + query if query else '')
                     if page.get('order_ref'):
                         scope = page['name'] + '[' + page['order_ref'] + ']/' + page['query']
                     self.view_totals[scope] = page['total']
@@ -162,11 +170,14 @@ class EvidenceLedger:
         incomplete = sum(len(self.view_refs[name]) < total for name, total in self.view_totals.items())
         if incomplete:
             issues['partial_views'] = incomplete
+        if self.uncertain_searches:
+            issues['uncertain_searches'] = len(self.uncertain_searches)
         if self.opaque:
             issues['unknown_projection'] = 1
         if result.get('stop_reason') in ('context_limit', 'action_limit'):
             issues[result['stop_reason']] = 1
         notes = {
+            'uncertain_searches': 'Observation filters excluded records with uncertain timing or status. Check the unfiltered history.',
             'partial_views': 'Some rows in a requested clinical view did not reach the assistant.',
             'masked': 'Earlier results were removed from active context to make room. Check the original sources.',
             'carried_partial_pages': 'An earlier result was one page of a longer search. Check coverage before inferring absence.',

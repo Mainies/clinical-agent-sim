@@ -8,6 +8,7 @@ from jsonschema import Draft202012Validator
 from .chart_operations import OPERATION_NAMES, VERSION as REVIEW_VERSION
 from .review_access import QUERY_LIMIT
 from .clinical_views import VIEW_NAMES, VERSION as VIEW_VERSION
+from . import observation_search
 from .fhir_access import SEARCH_PARAMS, ToolInputError
 
 def tool(name, description, properties, required=()):
@@ -55,7 +56,18 @@ REVIEW = tool('chart_review',
                'view': {'type': 'string', 'enum': list(OPERATION_NAMES)},
                'query': {'type': 'string', 'maxLength': QUERY_LIMIT},
                'order_ref': {'type': 'string', 'pattern': '^MedicationRequest/[A-Za-z0-9.-]{1,64}$'}}, ['view'])['function']
-AVAILABLE = {**PRIMITIVES, 'clinical_view': VIEW, 'chart_review': REVIEW}
+SERIES = {
+    'name': observation_search.NAME,
+    'description': (
+        'Search this snapshot by exact Observation or component code. Use system when known. '
+        'Rows are parent records, not individual measurements. Bounds use event time with an '
+        'explicit UTC offset, inclusive start and exclusive end by default. Newest first unless '
+        'order is asc. Follow next_offset with unchanged filters. Inspect uncertain times without '
+        'bounds and uncertain status without status filtering. Check ties, units and comparators.'
+    ),
+    'parameters': observation_search.PARAMETERS,
+}
+AVAILABLE = {**PRIMITIVES, 'clinical_view': VIEW, 'chart_review': REVIEW, observation_search.NAME: SERIES}
 VIEW_OUTPUT = {
     'type': 'object', 'required': ['http_status', 'view', 'sources'],
     'properties': {
@@ -69,14 +81,25 @@ VIEW_OUTPUT = {
                                     'type': 'object', 'required': ['ref', 'title', 'fields']}}}},
     },
 }
+SERIES_OUTPUT = copy.deepcopy(VIEW_OUTPUT)
+series_view = SERIES_OUTPUT['properties']['view']
+series_view['properties'].update(
+    name={'const': observation_search.NAME}, version={'const': observation_search.VERSION},
+    query=observation_search.PARAMETERS, order={'enum': ['asc', 'desc']},
+    tie_before={'type': 'boolean'}, tie_after={'type': 'boolean'},
+    time_uncertain_count={'type': 'integer', 'minimum': 0},
+    status_uncertain_count={'type': 'integer', 'minimum': 0})
+series_view['required'].extend(('query', 'order', 'tie_before', 'tie_after',
+                                'time_uncertain_count', 'status_uncertain_count'))
+VIEW_OUTPUT['required'].append('support_receipts')
+VIEW_OUTPUT['properties']['support_receipts'] = VIEW_OUTPUT['properties']['sources']
 REVIEW_OUTPUT = copy.deepcopy(VIEW_OUTPUT)
-REVIEW_OUTPUT['required'].append('support_receipts')
-REVIEW_OUTPUT['properties']['support_receipts'] = REVIEW_OUTPUT['properties']['sources']
 REVIEW_OUTPUT['properties']['view']['required'].append('query')
 REVIEW_OUTPUT['properties']['view']['properties'].update(
     name={'enum': list(OPERATION_NAMES)}, version={'const': REVIEW_VERSION}, query={'type': 'string'},
     order_ref={'type': 'string'})
-VIEW_SCHEMAS = {'clinical_view': VIEW_OUTPUT, 'chart_review': REVIEW_OUTPUT}
+VIEW_SCHEMAS = {'clinical_view': VIEW_OUTPUT, 'chart_review': REVIEW_OUTPUT,
+                observation_search.NAME: SERIES_OUTPUT}
 
 OUTPUT = {'type': 'object', 'required': ['fhir', 'http_status', 'decoded_attachments'],
           'properties': {'fhir': {'type': 'object'}, 'http_status': {'type': 'integer'},
@@ -151,7 +174,8 @@ class ToolRegistry:
         operations = set(enabled) | {item.operation for item in self.presets}
         if VIEW_SCHEMAS.keys() & operations and 'fhir_read' not in enabled:
             raise ValueError('Clinical views require scoped source reads')
-        versions = {'clinical_view': VIEW_VERSION, 'chart_review': REVIEW_VERSION, 'fhir_search': '2'}
+        versions = {'clinical_view': VIEW_VERSION, 'chart_review': REVIEW_VERSION, 'fhir_search': '2',
+                    observation_search.NAME: observation_search.VERSION}
         defaults = [Preset(n, versions.get(n, '1'),
                            AVAILABLE[n]['description'], n, {}) for n in enabled if n in AVAILABLE]
         for item in defaults + list(self.presets):
