@@ -20,6 +20,12 @@ Setup installs a separate Python environment, checks the pinned HAPI WAR and pre
 
 For a shorter rehearsal, run `bash scripts/gb10.sh retrieval run --trial pilot-01 --pilot`. It uses the three incomplete histories, all five live conditions and one repeat per fixed pair, giving 15 consultations and 12 fixed responses per model. Use a different name for the full run. Add `--size e4b` or `--size 26b` to run just one checkpoint.
 
+## If disposable HAPI cannot start
+
+For `cannot setuid to unmapped uid in user namespace`, pull the updated launcher and rerun `bash scripts/gb10.sh retrieval check`. The launcher leaves the host account ID out of Docker's user mapping and publishes HAPI on a dynamically allocated loopback port. It needs no model restart or Docker configuration change. During a check, `docker ps --filter name=clinical-agent-hapi-study1-` shows the temporary chart server. It is removed when the check finishes. The managed MedGemma container has a separate lifetime.
+
+If startup failed during `run` before a plan was saved, use a new trial name. A failed `check` does not reserve a trial name.
+
 ## Read or resume a trial
 
 ```bash

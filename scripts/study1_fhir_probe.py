@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,9 +92,20 @@ def prepare_java():
     print("HAPI runtime:", image or "host Java 17+")
 
 
+def _published_port(cidfile):
+    cid = cidfile.read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", cid):
+        raise RuntimeError("Invalid disposable HAPI container ID")
+    address = subprocess.check_output(["docker", "port", cid, "8080/tcp"], text=True, timeout=10).strip()
+    match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", address)
+    if not match or int(match[1]) > 65535:
+        raise RuntimeError("Expected one loopback-only Docker port for disposable HAPI")
+    return match[1]
+
+
 @contextmanager
 def disposable_server():
-    """Only connect to the ephemeral port announced by our own child."""
+    """Only connect to the ephemeral port belonging to our own child."""
     if not WAR.is_file():
         raise RuntimeError("Missing local HAPI WAR. Run python3 scripts/fetch_hapi_server.py first.")
     with tempfile.TemporaryDirectory(prefix="study1-") as work:
@@ -103,16 +115,26 @@ def disposable_server():
         java = ["java"]
         war = str(WAR)
         env = _java_env()
+        address, port = "127.0.0.1", "0"
         if image:
-            # Docker runs the same WAR and binds an ephemeral host loopback port.
-            # No environment, chart folder or repository is mounted into the JVM.
+            # Host account IDs can exceed Docker's subordinate UID/GID range.
+            # The launcher uses umask 077, so make only a private copy of the
+            # public WAR readable to the container. Never chmod the original.
+            mount = WAR
+            if not WAR.stat().st_mode & 0o004:
+                mount = Path(work) / "main.war"
+                shutil.copyfile(WAR, mount)
+                mount.chmod(0o444)
             war = "/main.war"
-            java = ["docker", "run", "--rm", "--pull", "never", "--network", "host",
-                    "--cidfile", str(cidfile), "--user", f"{os.getuid()}:{os.getgid()}",
-                    "--workdir", "/tmp", "-v", f"{WAR}:{war}:ro", "--entrypoint", "java", image]
+            address, port = "0.0.0.0", "8080"
+            java = ["docker", "run", "--rm", "--pull", "never", "--network", "bridge",
+                    "--publish", "127.0.0.1::8080", "--cidfile", str(cidfile),
+                    "--name", "clinical-agent-hapi-" + Path(work).name,
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--workdir", "/tmp", "-v", f"{mount}:{war}:ro", "--entrypoint", "java", image]
             env = None  # Use the host Docker CLI configuration without forwarding it to Java.
         cmd = [*java, "-Xms256m", "-Xmx1536m", "-jar", war,
-               "--server.address=127.0.0.1", "--server.port=0",
+               f"--server.address={address}", f"--server.port={port}",
                "--spring.datasource.url=jdbc:h2:mem:study1",
                "--spring.jpa.properties.hibernate.search.enabled=false",
                "--hapi.fhir.fhir_version=R4", "--spring.output.ansi.enabled=never"]
@@ -123,7 +145,8 @@ def disposable_server():
             while child.poll() is None and time.monotonic() < deadline:
                 match = re.search(r"Tomcat started on port (\d+)\b", log.read_text(errors="replace"))
                 if match:
-                    yield Server(f"http://127.0.0.1:{match[1]}/fhir", child)
+                    published = _published_port(cidfile) if image else match[1]
+                    yield Server(f"http://127.0.0.1:{published}/fhir", child)
                     return
                 time.sleep(0.5)
             raise RuntimeError("Disposable HAPI startup failed. " + log.read_text(errors="replace")[-1200:])
