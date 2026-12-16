@@ -20,6 +20,8 @@ Setup installs a separate Python environment, checks the pinned HAPI WAR and pre
 
 For a shorter rehearsal, run `bash scripts/gb10.sh retrieval run --trial pilot-01 --pilot`. It uses the three incomplete histories, all five live conditions and one repeat per fixed pair, giving 15 consultations and 12 fixed responses per model. Use a different name for the full run. Add `--size e4b` or `--size 26b` to run just one checkpoint.
 
+**Rerunning after the output limit changed** — Use a fresh trial name, e.g. `bash scripts/gb10.sh retrieval run --trial retrieval-8192-01 --size both`. The startup line, plan and report record the new limit. Older trials remain readable with `report` using their original 512-token retrieval and 1,024-token final limits. Resuming those trials requires the original checkout.
+
 ## If disposable HAPI cannot start
 
 For `cannot setuid to unmapped uid in user namespace`, pull the updated launcher and rerun `bash scripts/gb10.sh retrieval check`. The launcher leaves the host account ID out of Docker's user mapping and publishes HAPI on a dynamically allocated loopback port. It needs no model restart or Docker configuration change. During a check, `docker ps --filter name=clinical-agent-hapi-study1-` shows the temporary chart server. It is removed when the check finishes. The managed MedGemma container has a separate lifetime.
@@ -41,7 +43,9 @@ Resume checks the original settings and frozen inputs. It skips completed answer
 
 All charts ask for the earliest final temperature of at least 38 °C in a specified window and its source. The 120 observations per chart include distractors. The six relevant series have 21, 21, 21, 41, 81 and 81 final temperatures. The 81-row pair differs in whether the last observation qualifies. With eight ten-row pages, both histories leave that observation unseen.
 
-**Live retrieval** gives each model one consultation per condition per chart, 30 per model. One model makes serial tool calls. Each request disables thinking and uses temperature zero. The profile starts at 32,768 tokens, can grow to 65,536, and allows 512 output tokens per retrieval decision and 1,024 for final synthesis. Each consultation has 180 seconds. The managed server uses BF16.
+Both checkpoints allow **8,192 new tokens per model call** for tool-enabled decisions, final synthesis and fixed evidence. The limit fits within the combined 65,536-token context. Thinking is disabled, temperature is zero and the managed server uses BF16.
+
+**Live retrieval** gives each model one consultation per condition per chart, 30 per model. One model makes serial tool calls. The profile starts at 32,768 tokens and can grow to 65,536. The 180-second consultation deadline can still end a run before it reaches the token limit.
 
 | Condition | What changes |
 |---|---|

@@ -11,9 +11,8 @@ import tempfile
 
 from clinical_sim.evidence import fingerprint
 from clinical_sim.fhir_access import InfrastructureError
-from clinical_sim.harness import Profile
 from scripts import gb10_retrieval_fixed as fixed
-from scripts.gb10_retrieval_trial import ARMS, local_model, measure, run_cell
+from scripts.gb10_retrieval_trial import ARMS, MAX_NEW_TOKENS, local_model, measure, retrieval_profile, run_cell
 from scripts.gb10_server import MODELS, managed_service, preflight
 from scripts.study1_fhir_probe import WAR, disposable_server
 from scripts.study1_retrieval import CASES, PROFILE, QUESTION, ROOT, code_digest, scenario
@@ -46,7 +45,7 @@ def configuration(root, sizes):
              *sorted((ROOT/'scripts').glob('gb10_retrieval*.py'))]
     return dict(models={s: dict(id=MODELS[s], revision=paths[MODELS[s]].name) for s in sizes},
                 image=(root/'.gb10/vllm.image').read_text().strip(),
-                context=Profile.load(PROFILE).limits.context_max, dtype='bfloat16',
+                context=retrieval_profile().limits.context_max, max_new_tokens=MAX_NEW_TOKENS, dtype='bfloat16',
                 temperature=0, thinking=False, war=WAR_SHA, engine=code_digest(),
                 files={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
@@ -95,8 +94,8 @@ def fixed_path(folder, size, job):
     return folder/size/'fixed'/'{contrast}-{chart}-{repeat}-{arm}.json'.format(**job)
 
 
-def live_row(folder, size, directory, chart, arm, model_id):
-    row = measure(directory, chart, arm, model_id)
+def live_row(folder, size, directory, chart, arm, model_id, max_new_tokens):
+    row = measure(directory, chart, arm, model_id, max_new_tokens=max_new_tokens)
     relative = directory.relative_to(folder)
     return dict(row, size=size, path=str(relative/'result.json'), events=str(relative/'trace.jsonl'))
 
@@ -104,6 +103,7 @@ def live_row(folder, size, directory, chart, arm, model_id):
 def collect(folder, plan, sources, *, resuming=False, failures=None):
     """Rebuild results from primary records, including after a stopped process."""
     live, answers = [], []
+    max_new_tokens = plan.get('max_new_tokens')
     for size, metadata in plan['models'].items():
         model = local_model(metadata['id'])
         for job in plan['live']:
@@ -114,7 +114,8 @@ def collect(folder, plan, sources, *, resuming=False, failures=None):
                     if resuming:
                         raise ValueError(f'Interrupted consultation at {directory}. Inspect before starting a new trial.')
                     continue
-                row = live_row(folder, size, directory, **job, model_id=metadata['id'])
+                row = live_row(folder, size, directory, **job, model_id=metadata['id'],
+                               max_new_tokens=max_new_tokens)
                 if row['status'] != 'infrastructure_failure':
                     finished.append(row)
                 elif failures is not None:
@@ -131,7 +132,7 @@ def collect(folder, plan, sources, *, resuming=False, failures=None):
                     raise ValueError(f'Unresolved request at {path}. Inspect before starting a new trial.')
                 continue
             record = load(path)
-            body = fixed.request(model, sources[job['chart']], job['arm'])
+            body = fixed.request(model, sources[job['chart']], job['arm'], max_new_tokens=max_new_tokens)
             if (record['request_sha256'] != fingerprint(body) or record['response'].get('model') != metadata['id']
                     or record['job'] != job):
                 raise ValueError(f'Unexpected fixed response at {path}')
@@ -153,6 +154,7 @@ def report(folder, plan):
 
 
 def execute(folder, plan, sources, server, launch):
+    max_new_tokens = plan['max_new_tokens']
     live, answers = collect(folder, plan, sources, resuming=True)
     done = {row['path'] for row in answers}
     consultations = {(row['size'], row['chart'], row['arm']) for row in live}
@@ -165,12 +167,12 @@ def execute(folder, plan, sources, server, launch):
         launch(ROOT, metadata['id'], context=plan['context'])
         for job in jobs:
             dest = live_path(folder, size, job)
-            row = run_cell(dest, **job, model=model, fhir_base=server.base)
+            row = run_cell(dest, **job, model=model, fhir_base=server.base, max_new_tokens=max_new_tokens)
             print(size, dest.name, row['status'], row['stop'], f"{row['covered']}/{row['required']} required rows")
             if row['status'] == 'infrastructure_failure':
                 raise RuntimeError(f'Unscored infrastructure failure. Inspect {dest} before resume.')
         for number, job in enumerate(replays, 1):
-            body = fixed.request(model, sources[job['chart']], job['arm'])
+            body = fixed.request(model, sources[job['chart']], job['arm'], max_new_tokens=max_new_tokens)
             path = fixed_path(folder, size, job)
             path.parent.mkdir(parents=True, exist_ok=True)
             pending = path.with_suffix('.pending')
@@ -203,6 +205,7 @@ def run(root, folder, args):
             plan = dict(configuration(root, sizes), **design(args.pilot), schema=1, trial=folder.name,
                         created=datetime.now(timezone.utc).isoformat(), pilot=args.pilot)
             folder.mkdir(parents=True, exist_ok=False)
+        print(f"Context {plan['context']:,} tokens, up to {plan['max_new_tokens']:,} new tokens per model call")
         with disposable_server() as server:
             info = publish(server, plan['charts'])
             if not resume:

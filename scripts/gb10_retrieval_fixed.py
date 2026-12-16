@@ -8,10 +8,9 @@ from clinical_sim.agent import ModelConfig, RunLog
 from clinical_sim.evidence import fingerprint
 from clinical_sim.fhir_access import FhirAccess
 from clinical_sim.graph_runner import ConsultationEngine, FINAL
-from clinical_sim.harness import Profile
 from clinical_sim.trace_review import review_directory
-from scripts.gb10_retrieval_trial import notice_for
-from scripts.study1_retrieval import CASES, PROFILE, QUESTION, PageReader, scenario, tool
+from scripts.gb10_retrieval_trial import MAX_NEW_TOKENS, notice_for, retrieval_profile
+from scripts.study1_retrieval import CASES, QUESTION, PageReader, scenario, tool
 
 VISIBLE = (10, 21, 21, 41, 80, 80)
 PARTIAL = (0, 4, 5)
@@ -40,7 +39,7 @@ def capture(folder, chart, server):
     log = RunLog(folder)
     config = ModelConfig(model='scripted-search', base_url='http://127.0.0.1', api_style='chat_completions',
                          token_parameter='max_tokens', reasoning_effort='')
-    result = ConsultationEngine(Profile.load(PROFILE)).run(access, config, QUESTION, log, ScriptedSearch())
+    result = ConsultationEngine(retrieval_profile()).run(access, config, QUESTION, log, ScriptedSearch())
     if result['status'] != 'completed':
         raise RuntimeError(f"Scripted retrieval failed at {log.directory}: {result.get('error')}")
     audit = review_directory(log.directory)
@@ -80,12 +79,12 @@ def schedule(charts, repeats):
     return jobs
 
 
-def request(model, source, arm):
+def request(model, source, arm, *, max_new_tokens=MAX_NEW_TOKENS):
     messages = deepcopy(source['messages'])
     if arm != 'baseline':
         messages[-1]['content'] += '\n' + source[arm]
-    return model.prepare(dict(model=model.config.model, messages=messages,
-                              max_tokens=Profile.load(PROFILE).limits.final_output))
+    profile = retrieval_profile(max_new_tokens=max_new_tokens)
+    return model.prepare(dict(model=model.config.model, messages=messages, max_tokens=profile.limits.final_output))
 
 
 def complete(model, payload):

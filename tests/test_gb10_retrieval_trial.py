@@ -21,7 +21,7 @@ class LocalModelTests(unittest.TestCase):
     def test_loopback_only_non_thinking_and_exact_response_model(self):
         for model_id in gemma_output.VLLM_MODELS:
             model = trial.local_model(model_id, 8001)
-            payload = model.prepare(dict(model=model_id, messages=[], max_tokens=1024))
+            payload = model.prepare(dict(model=model_id, messages=[], max_tokens=8192))
             self.assertEqual(payload['chat_template_kwargs'], {'enable_thinking': False})
             self.assertEqual(payload['temperature'], 0)
             self.assertNotIn('reasoning_effort', payload)
@@ -58,7 +58,7 @@ class TrialTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def cell(self, arm, chart=4, script=None, wire=None):
+    def cell(self, arm, chart=4, script=None, wire=None, max_new_tokens=trial.MAX_NEW_TOKENS):
         model = trial.local_model(gemma_output.MODEL)
         script = script or PageReader(False, 10).complete
 
@@ -86,11 +86,21 @@ class TrialTests(unittest.TestCase):
                     response = connect.return_value.getresponse.return_value
                     response.status = 200
                     response.read.return_value = wire
-                    row = trial.run_cell(self.root/arm, chart, arm, model, BASE)
+                    row = trial.run_cell(self.root/arm, chart, arm, model, BASE, max_new_tokens=max_new_tokens)
                     connect.return_value.request.assert_called_once()
                     return row
             with patch.object(model, 'complete', complete):
-                return trial.run_cell(self.root/arm, chart, arm, model, BASE)
+                return trial.run_cell(self.root/arm, chart, arm, model, BASE, max_new_tokens=max_new_tokens)
+
+    def test_old_live_trace_replays_only_with_the_original_limits(self):
+        row = self.cell('baseline', max_new_tokens=None)
+        directory = self.root/row['trace']
+        events = [json.loads(line) for line in (directory/'trace.jsonl').read_text().splitlines()]
+        requests = [e for e in events if e['kind'] == 'model_request']
+        self.assertEqual({(e['final'], e['payload']['max_tokens']) for e in requests},
+                         {(False, 512), (True, 1024)})
+        with self.assertRaisesRegex(ValueError, 'profile'):
+            trial.measure(directory, 4, 'baseline', gemma_output.MODEL)
 
     def test_null_calls_and_malformed_completions_match_fixed_without_retry(self):
         text = dict(content='No match.', tool_calls=None)
@@ -131,6 +141,9 @@ class TrialTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trial.measure(directory, chart, arm, gemma_output.MODEL)
         events = [json.loads(line) for line in (directory/'trace.jsonl').read_text().splitlines()]
+        requests = [e for e in events if e['kind'] == 'model_request']
+        self.assertEqual({(e['final'], e['payload']['max_tokens']) for e in requests},
+                         {(False, 8192), (True, 8192)})
         self.assertIn('strictly later', trial.notice_for(events, ordered=True))
         pages = [event for event in events if event['kind'] == 'tool_result']
         pages[-1]['result']['view']['tie_after'] = True

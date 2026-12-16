@@ -19,6 +19,7 @@ from scripts.study1_retrieval import CASES, PROFILE, QUESTION, scenario
 
 
 ARMS = ('baseline', 'coverage', 'ordered', 'adaptive', 'fixed-12')
+MAX_NEW_TOKENS = 8192
 
 
 def _config(model, port):
@@ -119,13 +120,23 @@ def notice_for(events, ordered=False):
     return progress.notice()
 
 
-def _engine(arm, progress):
+def retrieval_profile(profile_type=Profile, max_new_tokens=MAX_NEW_TOKENS):
+    profile = profile_type.load(PROFILE)
+    if max_new_tokens is None:
+        # Trials predating the GB10 override used the shared profile verbatim.
+        return profile
+    # A tool-enabled turn may itself produce the final answer.
+    return replace(profile, limits=replace(profile.limits, retrieval_output=max_new_tokens,
+                                           final_output=max_new_tokens))
+
+
+def _engine(arm, progress, max_new_tokens=MAX_NEW_TOKENS):
     if arm not in ARMS:
         raise ValueError('Unknown retrieval arm')
     if arm == 'fixed-12':
-        profile = Profile.load(PROFILE)
+        profile = retrieval_profile(Profile, max_new_tokens)
         return ConsultationEngine(replace(profile, limits=replace(profile.limits, actions=CAP)))
-    profile = InitialBudgetProfile.load(PROFILE)
+    profile = retrieval_profile(InitialBudgetProfile, max_new_tokens)
     if arm == 'ordered':
         engine = condition(profile, 'coverage', progress)
         engine.policy.version += '-ordered-v1'
@@ -143,16 +154,16 @@ def _fixture(chart, base):
     return FhirAccess(bundle, base), truth, target
 
 
-def run_cell(folder, chart, arm, model, fhir_base):
+def run_cell(folder, chart, arm, model, fhir_base, *, max_new_tokens=MAX_NEW_TOKENS):
     """The caller has already published this fixture to its disposable HAPI server."""
     if not isinstance(model, _LocalMedGemma):
         raise ValueError('Retrieval trials require a local MedGemma connection')
     progress = _Progress(arm == 'ordered')
-    engine = _engine(arm, progress)
+    engine = _engine(arm, progress, max_new_tokens)
     access, _, _ = _fixture(chart, fhir_base)
     log = RunLog(folder, progress.observe)
     engine.run(access, model.config, QUESTION, log, model)
-    return measure(log.directory, chart, arm, model.config.model)
+    return measure(log.directory, chart, arm, model.config.model, max_new_tokens=max_new_tokens)
 
 
 def _check_requests(events, arm, model, engine, access, progress):
@@ -196,7 +207,7 @@ def _check_requests(events, arm, model, engine, access, progress):
     return dict(opening=opening, notice=notified, ordered=ordered, extended=extended)
 
 
-def measure(directory, chart, arm, model_id):
+def measure(directory, chart, arm, model_id, *, max_new_tokens=MAX_NEW_TOKENS):
     """Count required references in the answer-producing request. Answers stay ungraded."""
     audit = review_directory(directory)
     events = [json.loads(line) for line in (directory/'trace.jsonl').read_text().splitlines()]
@@ -204,7 +215,7 @@ def measure(directory, chart, arm, model_id):
     model = local_model(model_id, urlsplit(start['model']['base_url']).port)
     access, truth, target = _fixture(chart, start['view_base'])
     progress = _Progress(arm == 'ordered')
-    engine = _engine(arm, progress)
+    engine = _engine(arm, progress, max_new_tokens)
     snapshot = hashlib.sha256(json.dumps(access.expected, sort_keys=True).encode()).hexdigest()
     if (start['run_id'] != directory.name or start['question'] != QUESTION or start['model'] != model.config.public()
             or start['patient'] != access.patient_ref or start['snapshot_sha256'] != snapshot

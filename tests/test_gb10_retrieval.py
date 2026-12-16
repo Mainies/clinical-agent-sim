@@ -25,7 +25,8 @@ class RetrievalTests(unittest.TestCase):
         self.model = runner.local_model(self.name)
         self.source = dict(messages=[FINAL], coverage='count', ordered='count + order')
         self.job = runner.fixed.schedule([0], 1)[0]
-        self.plan = dict(models={'e4b': dict(id=self.name)}, context=65536, live=[], fixed=[self.job])
+        self.plan = dict(models={'e4b': dict(id=self.name)}, context=65536, max_new_tokens=8192,
+                         live=[], fixed=[self.job])
         self.path = runner.fixed_path(self.folder, 'e4b', self.job)
 
     def test_pairing_and_counterbalance(self):
@@ -46,8 +47,19 @@ class RetrievalTests(unittest.TestCase):
             body = runner.fixed.request(self.model, self.source, arm)
             self.assertNotIn('tools', body)
             self.assertEqual(body['messages'][-1]['content'], FINAL['content'] + hint)
-            self.assertEqual(body['max_tokens'], 1024)
+            self.assertEqual(body['max_tokens'], 8192)
             self.assertFalse(body['chat_template_kwargs']['enable_thinking'])
+
+    def test_old_fixed_requests_replay_only_under_their_original_plan(self):
+        body = dict(runner.fixed.request(self.model, self.source, self.job['arm']), max_tokens=1024)
+        response = dict(model=self.name, choices=[dict(finish_reason='length')])
+        runner.save(self.path, dict(job=self.job, response=response, request_sha256=fingerprint(body)))
+        old = self.plan.copy()
+        del old['max_new_tokens']
+        _, rows = runner.collect(self.folder, old, {0: self.source})
+        self.assertEqual(rows[0]['status'], 'budget_exhausted')
+        with self.assertRaisesRegex(ValueError, 'Unexpected fixed'):
+            runner.collect(self.folder, self.plan, {0: self.source})
 
     def test_terminal_stops_retained_on_resume_and_request_hash_verified(self):
         body = runner.fixed.request(self.model, self.source, self.job['arm'])
@@ -81,6 +93,7 @@ class RetrievalTests(unittest.TestCase):
         runner.report(self.folder, self.plan)
         text = (self.folder/'report.md').read_text()
         self.assertIn('1/1 recorded', text)
+        self.assertIn('8,192 new tokens per model call', text)
         self.assertIn('Infrastructure failures', text)
         self.assertIn('.failed)', text)
 
@@ -101,6 +114,7 @@ class RetrievalTests(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 assert self.path == '/v1/chat/completions' and body['model'] == launches[-1]
+                assert body['max_tokens'] == 8192
                 assert not body['chat_template_kwargs']['enable_thinking'] and not self.headers.get('Authorization')
                 if body.get('tools'):
                     result = PageReader(False, 10).complete(body, 10)
@@ -135,6 +149,7 @@ class RetrievalTests(unittest.TestCase):
                     runner.run(root, folder, Namespace(command='run', size='both', pilot=True))
                     self.assertEqual(launches, list(runner.MODELS.values()))
                     plan = runner.load(folder/'plan.json')
+                    self.assertEqual(plan['max_new_tokens'], 8192)
                     sources = runner.inputs(folder, plan)
                     runner.execute(folder, plan, sources, None, self.fail)
                     live, answers = runner.collect(folder, plan, sources)

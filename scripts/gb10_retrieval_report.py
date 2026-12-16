@@ -86,6 +86,8 @@ def render(plan, live, fixed):
     lines = [f"# MedGemma retrieval · {plan['trial']}", '', f'> {QUESTION}', '',
              'Synthetic charts only. Answer correctness requires separate review. '
              'Series labels give the number of final observations and the position of the first match.', '']
+    if 'max_new_tokens' in plan:
+        lines.extend([f"Up to {plan['max_new_tokens']:,} new tokens per model call.", ''])
     for size, model in plan['models'].items():
         lines.append(f"- **{size}** · `{model['id']}` · revision `{model['revision']}`")
     if plan['live']:
